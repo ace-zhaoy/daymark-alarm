@@ -148,6 +148,15 @@ public final class Store {
         return sp.getLong("version", 0L);
     }
 
+    public static long getStateVersion(Context ctx) {
+        synchronized (LOCK) {
+            if (isUserUnlocked(ctx)) {
+                return ctx.getSharedPreferences("calendar", Context.MODE_PRIVATE).getLong("version", 0L);
+            }
+            return getBootVersion(ctx);
+        }
+    }
+
     private static void ensureBootPlanUpToDate(Context ctx, State state, long ceVersion) {
         SharedPreferences sp = Prefs.deContext(ctx).getSharedPreferences("boot_rules", Context.MODE_PRIVATE);
         int fmt = sp.getInt("format", 0);

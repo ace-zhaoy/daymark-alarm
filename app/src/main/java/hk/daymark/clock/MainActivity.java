@@ -11,21 +11,26 @@ import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.format.DateFormat;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayDeque;
 import java.util.Deque;
 
 import hk.daymark.clock.data.Prefs;
 import hk.daymark.clock.data.Store;
+import hk.daymark.clock.logic.DateRules;
 import hk.daymark.clock.model.Alarm;
 import hk.daymark.clock.model.Leave;
 import hk.daymark.clock.model.Source;
@@ -56,6 +61,10 @@ public class MainActivity extends Activity implements NavHost {
     private final CalendarTab calendarTab = new CalendarTab();
     private final Deque<Screen> backStack = new ArrayDeque<>();
 
+    private String lastRootSignature = null;
+    private int lastBottomNavTab = -1;
+    private boolean pendingCalendarTickRefresh = false;
+
     private UriCallback pendingRingtoneCb;
     private UriCallback pendingDocCb;
     private Runnable pendingCalPermCb;
@@ -68,12 +77,32 @@ public class MainActivity extends Activity implements NavHost {
             if (Intent.ACTION_TIME_TICK.equals(act)) {
                 AlarmScheduler.reconcile(MainActivity.this, false);
                 if (backStack.isEmpty()) {
-                    state = Store.loadState(MainActivity.this);
-                    render();
+                    State fresh = Store.loadState(MainActivity.this);
+                    String sig = computeRootSignature(currentTab, fresh);
+                    if (sig.equals(lastRootSignature)) {
+                        return;
+                    }
+                    state = fresh;
+                    if (currentTab == 1 && calendarTab.isInteracting()) {
+                        pendingCalendarTickRefresh = true;
+                        calendarTab.runWhenIdle(() -> {
+                            if (pendingCalendarTickRefresh && backStack.isEmpty() && currentTab == 1) {
+                                pendingCalendarTickRefresh = false;
+                                state = Store.loadState(MainActivity.this);
+                                renderRootPreservingScroll();
+                            }
+                        });
+                    } else {
+                        renderRootPreservingScroll();
+                    }
                 }
             } else if (AlarmScheduler.ACTION_ACTIVE_CHANGED.equals(act)) {
                 state = Store.loadState(MainActivity.this);
-                render();
+                if (backStack.isEmpty()) {
+                    renderRootPreservingScroll();
+                } else {
+                    render();
+                }
             }
         }
     };
@@ -140,8 +169,13 @@ public class MainActivity extends Activity implements NavHost {
         AppUpdater.resumePendingInstallIfAllowed(this);
         if (!backStack.isEmpty()) {
             backStack.peek().onResume();
+            render();
+        } else {
+            String sig = computeRootSignature(currentTab, state);
+            if (!sig.equals(lastRootSignature)) {
+                renderRootPreservingScroll();
+            }
         }
-        render();
     }
 
     @Override
@@ -184,16 +218,59 @@ public class MainActivity extends Activity implements NavHost {
         super.onBackPressed();
     }
 
+    private String computeRootSignature(int tab, State st) {
+        String base = DateRules.rootDisplaySignature(
+                tab,
+                st,
+                Store.loadTicketBook(this),
+                Store.getStateVersion(this),
+                DateFormat.is24HourFormat(this),
+                Instant.now(),
+                ZoneId.systemDefault()
+        );
+        if (tab == 3) {
+            return base + "|"
+                    + AlarmScheduler.canScheduleExact(this) + "|"
+                    + AlarmScheduler.areNotificationsEnabled(this) + "|"
+                    + AlarmScheduler.checkLockDisplay(this).name() + "|"
+                    + Prefs.getCrescendoMode(this) + "|"
+                    + Prefs.getLang(this);
+        }
+        return base;
+    }
+
+    private void renderRootPreservingScroll() {
+        int prevScrollY = 0;
+        if (pageHost.getChildCount() > 0 && pageHost.getChildAt(0) instanceof ScrollView) {
+            prevScrollY = pageHost.getChildAt(0).getScrollY();
+        }
+        render();
+        if (currentTab != 1 && prevScrollY > 0 && pageHost.getChildCount() > 0
+                && pageHost.getChildAt(0) instanceof ScrollView) {
+            final int y = prevScrollY;
+            final ScrollView sv = (ScrollView) pageHost.getChildAt(0);
+            sv.post(() -> sv.scrollTo(0, y));
+        }
+    }
+
+    private void ensureBottomNav() {
+        if (bottomNav.getChildCount() == 0 || lastBottomNavTab != currentTab) {
+            rebuildBottomNav();
+            lastBottomNavTab = currentTab;
+        }
+    }
+
     private void render() {
         pageHost.removeAllViews();
         if (!backStack.isEmpty()) {
+            lastRootSignature = null;
             bottomNav.setVisibility(View.GONE);
             View v = backStack.peek().buildView();
             pageHost.addView(v, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         } else {
             bottomNav.setVisibility(View.VISIBLE);
-            rebuildBottomNav();
+            ensureBottomNav();
             View tabView;
             switch (currentTab) {
                 case 1:
@@ -212,6 +289,7 @@ public class MainActivity extends Activity implements NavHost {
             }
             pageHost.addView(tabView, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            lastRootSignature = computeRootSignature(currentTab, state());
         }
     }
 
@@ -292,17 +370,25 @@ public class MainActivity extends Activity implements NavHost {
     public void saveAndReconcile() {
         Store.saveState(this, state());
         AlarmScheduler.reconcile(this, false);
+        lastRootSignature = null;
         render();
     }
 
     @Override
     public void refreshUi() {
-        render();
+        lastRootSignature = null;
+        if (backStack.isEmpty()) {
+            renderRootPreservingScroll();
+        } else {
+            render();
+        }
     }
 
     @Override
     public void switchTab(int tabIndex) {
         currentTab = tabIndex;
+        pendingCalendarTickRefresh = false;
+        lastRootSignature = null;
         while (!backStack.isEmpty()) {
             Screen s = backStack.pop();
             s.onPause();

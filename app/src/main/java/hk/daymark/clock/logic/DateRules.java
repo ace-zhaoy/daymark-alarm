@@ -592,4 +592,60 @@ public final class DateRules {
 
         return plan;
     }
+
+    /**
+     * Builds a deterministic content signature for a root tab at the current instant.
+     * Used by MainActivity to skip full-screen rebuilds on ACTION_TIME_TICK / onResume
+     * unless visible data or alarm boundary state actually changed.
+     */
+    public static String rootDisplaySignature(int tab, State state, TicketBook book,
+                                              long stateVersion, boolean is24h,
+                                              Instant now, ZoneId zone) {
+        ZoneId z = zone != null ? zone : ZoneId.systemDefault();
+        Instant cur = now != null ? now : Instant.now();
+        LocalDate today = cur.atZone(z).toLocalDate();
+
+        StringBuilder sb = new StringBuilder();
+        sb.append(tab).append('|')
+                .append(today).append('|')
+                .append(z.getId()).append('|')
+                .append(stateVersion).append('|')
+                .append(is24h ? '1' : '0');
+
+        if (tab == 0 || tab == 1) {
+            if (state != null) {
+                for (Alarm a : state.sortedAlarms()) {
+                    NextOccurrence next = nextOccurrence(a, state, cur, z);
+                    boolean todayFuture = triggerTime(today, a.hour, a.minute, z).toInstant().isAfter(cur);
+                    sb.append(';').append(a.id)
+                            .append(',').append(a.enabled ? '1' : '0')
+                            .append(',').append(a.scheduleVersion)
+                            .append(',').append(a.hour).append(':').append(a.minute)
+                            .append(',').append(next != null ? next.trigger.toInstant().toEpochMilli() : "null")
+                            .append(',').append(todayFuture ? 'F' : 'P');
+                }
+            }
+            if (book != null) {
+                sb.append("#A");
+                if (book.active != null && !book.active.isEmpty()) {
+                    for (String k : new TreeSet<>(book.active.keySet())) {
+                        Ticket t = book.active.get(k);
+                        if (t != null) {
+                            sb.append(',').append(t.token).append(':').append(t.due).append(':').append(t.nap ? '1' : '0');
+                        }
+                    }
+                }
+                sb.append("#N");
+                if (book.pending != null && !book.pending.isEmpty()) {
+                    for (String k : new TreeSet<>(book.pending.keySet())) {
+                        Ticket t = book.pending.get(k);
+                        if (t != null && t.nap) {
+                            sb.append(',').append(t.token).append(':').append(t.due);
+                        }
+                    }
+                }
+            }
+        }
+        return sb.toString();
+    }
 }

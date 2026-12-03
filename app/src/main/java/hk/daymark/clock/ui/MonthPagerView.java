@@ -62,6 +62,7 @@ public class MonthPagerView extends RecyclerView {
     private LocalDate today = LocalDate.now();
     private YearMonth currentMonth = YearMonth.now();
     private Listener listener;
+    private Runnable onIdleOnce;
 
     public MonthPagerView(Context context) {
         super(context);
@@ -115,9 +116,27 @@ public class MonthPagerView extends RecyclerView {
                         }
                     }
                     applyCardTransforms();
+                    if (onIdleOnce != null) {
+                        Runnable pending = onIdleOnce;
+                        onIdleOnce = null;
+                        pending.run();
+                    }
                 }
             }
         });
+    }
+
+    public boolean isUserScrolling() {
+        return getScrollState() != SCROLL_STATE_IDLE;
+    }
+
+    public void runWhenIdle(Runnable action) {
+        if (action == null) return;
+        if (!isUserScrolling()) {
+            action.run();
+        } else {
+            onIdleOnce = action;
+        }
     }
 
     public void setListener(Listener listener) {

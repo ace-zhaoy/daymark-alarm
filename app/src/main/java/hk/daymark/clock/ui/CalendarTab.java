@@ -35,6 +35,7 @@ public class CalendarTab {
     private String scopeAlarmId = null; // null = all alarms
     private YearMonth displayedMonth = YearMonth.now();
     private int savedScrollY = 0;
+    private MonthPagerView activePager = null;
 
     public View build(NavHost host) {
         Context ctx = host.activity();
@@ -92,6 +93,7 @@ public class CalendarTab {
         outer.addView(topPad);
 
         if (allSorted.isEmpty()) {
+            activePager = null;
             LinearLayout pad = new LinearLayout(ctx);
             pad.setOrientation(LinearLayout.VERTICAL);
             pad.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 10), Ui.dp(ctx, 20), 0);
@@ -125,6 +127,7 @@ public class CalendarTab {
             }
         });
         pager.bind(state, scoped, today, displayedMonth);
+        activePager = pager;
         outer.addView(pager, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -165,6 +168,19 @@ public class CalendarTab {
         }
         sv.getViewTreeObserver().addOnScrollChangedListener(() -> savedScrollY = sv.getScrollY());
         return sv;
+    }
+
+    public boolean isInteracting() {
+        return activePager != null && activePager.isUserScrolling();
+    }
+
+    public void runWhenIdle(Runnable action) {
+        if (action == null) return;
+        if (activePager != null) {
+            activePager.runWhenIdle(action);
+        } else {
+            action.run();
+        }
     }
 
     private void showScopeDialog(NavHost host, List<Alarm> sorted) {
