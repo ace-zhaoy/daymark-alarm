@@ -298,7 +298,9 @@
     <string name="tone_name_plutonium">钚</string>
     <string name="tone_name_promethium">钷</string>
     <string name="tone_name_scandium">钪</string>
-    <string name="about_section">软件更新</string>
+    <string name="about_section">关于</string>
+    <string name="version_label">软件版本</string>
+    <string name="current_version">当前版本 %1$s</string>
     <string name="check_update">检查更新</string>
     <string name="update_checking">正在检查更新…</string>
     <string name="update_latest">当前已是最新版本（%1$s）</string>

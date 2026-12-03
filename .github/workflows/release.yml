@@ -102,8 +102,27 @@ jobs:
           if not tag_name.startswith("v"):
               tag_name = f"v{vn}"
 
+          def md_to_plain(md):
+              lines = []
+              for raw in md.splitlines():
+                  s = raw.strip()
+                  if not s:
+                      continue
+                  m_h = re.match(r"^#{1,6}\s+(.*)$", s)
+                  if m_h:
+                      lines.append("【" + m_h.group(1).strip() + "】")
+                      continue
+                  s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
+                  s = re.sub(r"`([^`]+)`", r"\1", s)
+                  s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+                  s = re.sub(r"^[-*]\s+", "• ", s)
+                  lines.append(s)
+              return "\n".join(lines)
+
           with open("dist/release-notes.md", "w", encoding="utf-8") as nf:
               nf.write(notes + "\n")
+
+          plain_notes = md_to_plain(notes)
 
           manifest = {
               "versionCode": vc,
@@ -114,8 +133,8 @@ jobs:
               "sha256": sha,
               "apkUrl": f"https://daymark.zhaoy.uk/releases/{apk_name}",
               "releaseUrl": f"https://github.com/{os.environ['GH_REPO']}/releases/tag/{tag_name}",
-              "notes": notes,
-              "notesHant": notes
+              "notes": plain_notes,
+              "notesHant": plain_notes
           }
           with open("dist/latest.json", "w", encoding="utf-8") as f:
               json.dump(manifest, f, ensure_ascii=False, indent=2)

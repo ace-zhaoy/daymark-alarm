@@ -35,14 +35,8 @@ public final class SettingsTab {
         sv.addView(col, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Top header: "设置" + right "软件版本 1.0.14"
-        TextView verTv = Ui.text(ctx, ctx.getString(R.string.software_version, BuildConfig.VERSION_NAME),
-                12, Ui.MUTED, Ui.TF_REGULAR);
-        if (BuildConfig.ENABLE_IN_APP_UPDATE) {
-            verTv.setClickable(true);
-            verTv.setOnClickListener(v -> AppUpdater.checkManually(host.activity()));
-        }
-        col.addView(Ui.rootHeader(ctx, ctx.getString(R.string.settings), verTv));
+        // Top header: clean title without duplicate version text
+        col.addView(Ui.rootHeader(ctx, ctx.getString(R.string.settings), null));
 
         // 1. "准时响铃权限" group (4 rows)
         col.addView(Ui.sectionHeader(ctx, ctx.getString(R.string.exact), null, null));
@@ -103,15 +97,20 @@ public final class SettingsTab {
                 hkVal, false, null);
         col.addView(langCard);
 
+        col.addView(Ui.sectionHeader(ctx, ctx.getString(R.string.about_section), null, null));
+        LinearLayout aboutCard = Ui.cardGroup(ctx);
         if (BuildConfig.ENABLE_IN_APP_UPDATE) {
-            col.addView(Ui.sectionHeader(ctx, ctx.getString(R.string.about_section), null, null));
-            LinearLayout updateCard = Ui.cardGroup(ctx);
-            Ui.addCardRow(ctx, updateCard, R.drawable.ui_info,
+            Ui.addCardRow(ctx, aboutCard, R.drawable.ui_info,
                     ctx.getString(R.string.check_update),
-                    ctx.getString(R.string.software_version, BuildConfig.VERSION_NAME),
+                    ctx.getString(R.string.current_version, BuildConfig.VERSION_NAME),
                     null, true, v -> AppUpdater.checkManually(host.activity()));
-            col.addView(updateCard);
+        } else {
+            TextView verVal = Ui.text(ctx, BuildConfig.VERSION_NAME, 13, Ui.MUTED, Ui.TF_REGULAR);
+            Ui.addCardRow(ctx, aboutCard, R.drawable.ui_info,
+                    ctx.getString(R.string.version_label),
+                    null, verVal, false, null);
         }
+        col.addView(aboutCard);
 
         return sv;
     }
