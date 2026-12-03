@@ -46,6 +46,7 @@ jobs:
           done
           echo "$DAYMARK_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/daymark-release.jks"
           chmod +x gradlew
+          sed -i 's|https\\://mirrors\.cloud\.tencent\.com/gradle/|https\\://services.gradle.org/distributions/|g' gradle/wrapper/gradle-wrapper.properties
 
       - name: Run unit tests and build Release APK & Play AAB
         env:
@@ -87,6 +88,11 @@ jobs:
           size_bytes = len(data)
 
           notes = (os.environ.get("INPUT_NOTES") or "").strip()
+          if not notes and os.path.exists("CHANGELOG.md"):
+              cl = open("CHANGELOG.md", encoding="utf-8").read()
+              m = re.search(rf"^##\s+\[{re.escape(vn)}\][^\n]*\n(.*?)(?=\n##\s+\[|\Z)", cl, flags=re.S | re.M)
+              if m:
+                  notes = m.group(1).strip()
           if not notes:
               notes = subprocess.check_output(["git", "log", "-1", "--pretty=%B"], text=True).strip()
 
@@ -95,6 +101,9 @@ jobs:
           tag_name = os.environ.get("GITHUB_REF_NAME") or f"v{vn}"
           if not tag_name.startswith("v"):
               tag_name = f"v{vn}"
+
+          with open("dist/release-notes.md", "w", encoding="utf-8") as nf:
+              nf.write(notes + "\n")
 
           manifest = {
               "versionCode": vc,
@@ -123,6 +132,7 @@ jobs:
         with:
           tag_name: ${{ steps.meta.outputs.tag_name }}
           name: "朝历 v${{ steps.meta.outputs.version_name }}"
+          body_path: dist/release-notes.md
           generate_release_notes: true
           files: |
             dist/${{ steps.meta.outputs.apk_name }}
