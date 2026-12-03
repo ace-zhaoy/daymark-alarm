@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>朝历 Daymark — 避开假期的日程闹钟</title>
+  <style>
+    :root {
+      --paper: #F7F7F1;
+      --surface: #FFFEF8;
+      --ink: #1C3029;
+      --muted: #55665B;
+      --edge: #D9DED2;
+      --pine: #173F35;
+      --cream: #F7F4E1;
+      --mint: #E0EDDD;
+      --green: #195D49;
+      --peach: #F7EAD9;
+      --ochre: #8A4C23;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: system-ui, -apple-system, "PingFang SC", "Noto Sans SC", sans-serif;
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 24px 16px 40px;
+    }
+    .wrap {
+      width: 100%;
+      max-width: 560px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .logo {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: var(--pine);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .brand-title {
+      font-size: 22px;
+      font-weight: 600;
+      line-height: 1.2;
+    }
+    .brand-sub {
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .hero {
+      background: var(--pine);
+      color: var(--cream);
+      border-radius: 18px;
+      padding: 20px;
+      margin-bottom: 14px;
+    }
+    .hero-badge {
+      display: inline-block;
+      background: rgba(247, 244, 225, 0.14);
+      color: #ECC68B;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 10px;
+    }
+    .hero-ver {
+      font-size: 30px;
+      font-weight: 600;
+      letter-spacing: -0.5px;
+      margin: 0 0 6px;
+    }
+    .hero-meta {
+      font-size: 13px;
+      color: #CBD7CC;
+      margin: 0 0 18px;
+    }
+    .btn-primary {
+      display: block;
+      width: 100%;
+      padding: 14px 18px;
+      border-radius: 13px;
+      background: var(--cream);
+      color: var(--pine);
+      font-size: 16px;
+      font-weight: 600;
+      text-align: center;
+      text-decoration: none;
+      transition: opacity 0.15s ease;
+    }
+    .btn-primary:hover { opacity: 0.92; }
+    .btn-row {
+      display: flex;
+      gap: 10px;
+      margin-top: 10px;
+      flex-wrap: wrap;
+    }
+    .btn-secondary {
+      flex: 1;
+      min-width: 140px;
+      padding: 10px 12px;
+      border-radius: 11px;
+      border: 1px solid rgba(247, 244, 225, 0.28);
+      color: var(--cream);
+      font-size: 13px;
+      text-align: center;
+      text-decoration: none;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--edge);
+      border-radius: 16px;
+      padding: 16px;
+      margin-bottom: 12px;
+    }
+    .card-title {
+      font-size: 14px;
+      font-weight: 600;
+      margin: 0 0 10px;
+      color: var(--ink);
+    }
+    .notes {
+      font-size: 13px;
+      line-height: 1.65;
+      color: var(--muted);
+      white-space: pre-wrap;
+      margin: 0;
+    }
+    .qr-row {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .qr-box {
+      width: 136px;
+      height: 136px;
+      padding: 4px;
+      background: #FFFFFF;
+      border: 1px solid var(--edge);
+      border-radius: 12px;
+      flex-shrink: 0;
+    }
+    .qr-box svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .qr-info {
+      flex: 1;
+      min-width: 180px;
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+    .sha-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .sha-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      color: var(--muted);
+      word-break: break-all;
+      flex: 1;
+      min-width: 180px;
+    }
+    .copy-btn {
+      padding: 6px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--edge);
+      background: var(--mint);
+      color: var(--green);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tip {
+      background: var(--peach);
+      color: var(--ochre);
+      border-radius: 14px;
+      padding: 12px 14px;
+      font-size: 13px;
+      line-height: 1.55;
+      margin-bottom: 12px;
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#F7F4E1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2v8"/>
+          <path d="m4.93 10.93 1.41 1.41"/>
+          <path d="M2 18h2"/>
+          <path d="M20 18h2"/>
+          <path d="m19.07 10.93-1.41 1.41"/>
+          <path d="M22 22H2"/>
+          <path d="m8 6 4-4 4 4"/>
+          <path d="M16 18a4 4 0 0 0-8 0"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">朝历 Daymark</div>
+        <div class="brand-sub">香港公众假期 · 个人休假 · 补班排班自动避让闹钟</div>
+      </div>
+    </div>
+
+    <section class="hero">
+      <div class="hero-badge" id="badge">Android 8.0+ · Release v2 签名 · 免商店直装</div>
+      <h1 class="hero-ver" id="ver-title">朝历 v1.0.14</h1>
+      <p class="hero-meta" id="ver-meta">正在读取最新版本信息…</p>
+      <a class="btn-primary" id="dl-btn" href="/releases/daymark-latest.apk">下载安装包 APK</a>
+      <div class="btn-row">
+        <a class="btn-secondary" id="gh-btn" href="https://github.com/ace-zhaoy/daymark-alarm/releases" target="_blank" rel="noopener">GitHub Releases 历史版本</a>
+      </div>
+    </section>
+
+    <div class="tip">
+      若在微信或 QQ 内打开本页，请点击右上角选择「在浏览器中打开」以下载安装包。首次覆盖安装若弹出未知来源授权提示，允许「朝历」安装更新即可。
+    </div>
+
+    <section class="card">
+      <h2 class="card-title">更新说明</h2>
+      <p class="notes" id="notes-text">支持设置页与冷启动检查更新、SHA-256 校验应用内直装，以及全离线 2025–2027 香港公众假期、iCalendar 订阅补班与 Direct Boot 锁屏前响铃。</p>
+    </section>
+
+    <section class="card">
+      <h2 class="card-title">安装包 SHA-256 校验</h2>
+      <div class="sha-row">
+        <div class="sha-val" id="sha-val">—</div>
+        <button class="copy-btn" type="button" id="copy-sha">复制校验值</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 class="card-title">手机扫码打开本页</h2>
+      <div class="qr-row">
+        <div class="qr-box">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 33 33" shape-rendering="crispEdges" class="w-full h-full"><rect width="33" height="33" fill="#FFFFFF"/><path d="M4,4h7v1h-7zM12,4h1v1h-1zM14,4h1v1h-1zM16,4h3v1h-3zM22,4h7v1h-7zM4,5h1v1h-1zM10,5h1v1h-1zM12,5h1v1h-1zM19,5h1v1h-1zM22,5h1v1h-1zM28,5h1v1h-1zM4,6h1v1h-1zM6,6h3v1h-3zM10,6h1v1h-1zM12,6h2v1h-2zM16,6h1v1h-1zM18,6h1v1h-1zM20,6h1v1h-1zM22,6h1v1h-1zM24,6h3v1h-3zM28,6h1v1h-1zM4,7h1v1h-1zM6,7h3v1h-3zM10,7h1v1h-1zM14,7h1v1h-1zM17,7h2v1h-2zM22,7h1v1h-1zM24,7h3v1h-3zM28,7h1v1h-1zM4,8h1v1h-1zM6,8h3v1h-3zM10,8h1v1h-1zM12,8h5v1h-5zM18,8h1v1h-1zM22,8h1v1h-1zM24,8h3v1h-3zM28,8h1v1h-1zM4,9h1v1h-1zM10,9h1v1h-1zM13,9h1v1h-1zM16,9h5v1h-5zM22,9h1v1h-1zM28,9h1v1h-1zM4,10h7v1h-7zM12,10h1v1h-1zM14,10h1v1h-1zM16,10h1v1h-1zM18,10h1v1h-1zM20,10h1v1h-1zM22,10h7v1h-7zM13,11h2v1h-2zM16,11h1v1h-1zM18,11h3v1h-3zM4,12h1v1h-1zM7,12h6v1h-6zM15,12h1v1h-1zM17,12h1v1h-1zM19,12h3v1h-3zM24,12h1v1h-1zM26,12h3v1h-3zM4,13h1v1h-1zM8,13h2v1h-2zM11,13h1v1h-1zM13,13h1v1h-1zM15,13h1v1h-1zM18,13h4v1h-4zM23,13h1v1h-1zM25,13h2v1h-2zM28,13h1v1h-1zM4,14h1v1h-1zM6,14h5v1h-5zM14,14h1v1h-1zM16,14h2v1h-2zM19,14h2v1h-2zM22,14h1v1h-1zM26,14h2v1h-2zM4,15h1v1h-1zM6,15h2v1h-2zM11,15h1v1h-1zM13,15h1v1h-1zM15,15h2v1h-2zM19,15h1v1h-1zM21,15h1v1h-1zM25,15h3v1h-3zM5,16h2v1h-2zM9,16h2v1h-2zM13,16h1v1h-1zM15,16h1v1h-1zM17,16h3v1h-3zM22,16h1v1h-1zM25,16h2v1h-2zM28,16h1v1h-1zM4,17h2v1h-2zM7,17h3v1h-3zM11,17h5v1h-5zM17,17h1v1h-1zM22,17h1v1h-1zM25,17h1v1h-1zM27,17h2v1h-2zM4,18h2v1h-2zM7,18h1v1h-1zM10,18h1v1h-1zM12,18h5v1h-5zM18,18h7v1h-7zM4,19h1v1h-1zM6,19h3v1h-3zM13,19h1v1h-1zM15,19h5v1h-5zM24,19h5v1h-5zM4,20h1v1h-1zM8,20h1v1h-1zM10,20h1v1h-1zM15,20h1v1h-1zM17,20h1v1h-1zM19,20h7v1h-7zM27,20h2v1h-2zM12,21h1v1h-1zM16,21h1v1h-1zM18,21h3v1h-3zM24,21h5v1h-5zM4,22h7v1h-7zM12,22h3v1h-3zM16,22h1v1h-1zM19,22h2v1h-2zM22,22h1v1h-1zM24,22h1v1h-1zM28,22h1v1h-1zM4,23h1v1h-1zM10,23h1v1h-1zM12,23h4v1h-4zM19,23h2v1h-2zM24,23h1v1h-1zM4,24h1v1h-1zM6,24h3v1h-3zM10,24h1v1h-1zM12,24h2v1h-2zM17,24h1v1h-1zM20,24h7v1h-7zM4,25h1v1h-1zM6,25h3v1h-3zM10,25h1v1h-1zM12,25h1v1h-1zM14,25h1v1h-1zM22,25h1v1h-1zM25,25h4v1h-4zM4,26h1v1h-1zM6,26h3v1h-3zM10,26h1v1h-1zM14,26h2v1h-2zM17,26h2v1h-2zM22,26h1v1h-1zM26,26h3v1h-3zM4,27h1v1h-1zM10,27h1v1h-1zM17,27h1v1h-1zM19,27h2v1h-2zM22,27h3v1h-3zM26,27h1v1h-1zM4,28h7v1h-7zM12,28h2v1h-2zM15,28h2v1h-2zM19,28h1v1h-1zM23,28h2v1h-2zM28,28h1v1h-1z" fill="#111815"/></svg>
+        </div>
+        <div class="qr-info">
+          <strong>https://daymark.zhaoy.uk/</strong><br />
+          使用手机相机或浏览器扫描二维码即可访问本页获取最新版 APK。
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    function fmtBytes(b) {
+      if (!b || b <= 0) return '';
+      if (b < 1048576) return Math.max(1, Math.round(b / 1024)) + ' KB';
+      return (b / 1048576).toFixed(1) + ' MB';
+    }
+    let currentSha = '';
+    document.getElementById('copy-sha').addEventListener('click', () => {
+      if (!currentSha) return;
+      navigator.clipboard?.writeText(currentSha).then(() => {
+        const btn = document.getElementById('copy-sha');
+        btn.textContent = '已复制';
+        setTimeout(() => { btn.textContent = '复制校验值'; }, 1500);
+      });
+    });
+
+    fetch('/latest.json', { cache: 'no-store' })
+      .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(d => {
+        if (d.versionName) {
+          document.getElementById('ver-title').textContent = '朝历 v' + d.versionName;
+        }
+        const parts = [];
+        if (d.versionCode) parts.push('versionCode ' + d.versionCode);
+        if (d.sizeBytes) parts.push(fmtBytes(d.sizeBytes));
+        if (d.releasedAt) parts.push('发布于 ' + d.releasedAt);
+        document.getElementById('ver-meta').textContent = parts.join(' · ') || '最新发布版';
+        if (d.apkUrl) {
+          document.getElementById('dl-btn').href = d.apkUrl;
+        }
+        if (d.releaseUrl) {
+          document.getElementById('gh-btn').href = d.releaseUrl;
+        }
+        if (d.notes) {
+          document.getElementById('notes-text').textContent = d.notes;
+        }
+        if (d.sha256) {
+          currentSha = d.sha256;
+          document.getElementById('sha-val').textContent = d.sha256;
+        }
+      })
+      .catch(() => {
+        document.getElementById('ver-meta').textContent = '可点击下方按钮下载最新安装包';
+      });
+  </script>
+</body>
+</html>

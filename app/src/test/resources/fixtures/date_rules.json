@@ -1,0 +1,1138 @@
+{
+  "字段": {
+    "now": "指定时区内的本地时刻，精确到分钟，秒为 0",
+    "viewDate": "单日规则查询的本地日期",
+    "mask": "周一为第 0 位，至周日为第 6 位，0 表示一次性",
+    "previous": "出现时先用此前记录对当前编辑内容执行保存，再求结果",
+    "ringsByRule": "单日规则的结果。已经执行的日期可能依规则应响，但不会再次入队",
+    "reasonKinds": "依次为 OFF 关闭、EXTRA 手动加响、SKIP 手动跳过、HOLIDAY 假期、LEAVE 个人、SHARED 共享、MAKEUP 补班、NORMAL 通常响铃、REST 按星期休息或未安排",
+    "nextLocal": "严格晚于 now 的下次响铃，以 zone 格式化；null 表示无",
+    "uncovered": "单日使用香港来源且该年不在已覆盖年份",
+    "suggestedOnceDate": "自动模式下新建或修改一次性闹钟时的建议日期"
+  },
+  "sources": {
+    "hong-kong": {
+      "kind": "official",
+      "file": "../03-素材/内置日历/hk-sc.ics",
+      "from": "2025-01-01",
+      "to": "2027-12-31",
+      "years": [
+        2025,
+        2026,
+        2027
+      ]
+    },
+    "mainland": {
+      "kind": "url",
+      "file": "日历样本/补班与春节.ics",
+      "from": "2027-01-01",
+      "to": "2027-12-31"
+    },
+    "team": {
+      "kind": "file",
+      "file": "日历样本/示例排班.ics",
+      "from": "2027-01-01",
+      "to": "2027-12-31"
+    }
+  },
+  "cases": [
+    {
+      "id": "D01",
+      "purpose": "香港元旦跳过，周一恢复",
+      "now": "2026-12-31T20:46",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-01",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2026-12-31",
+        "hour": 7,
+        "minute": 30,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "hong-kong"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": false,
+        "reasonKinds": [
+          "HOLIDAY"
+        ],
+        "nextLocal": "2027-01-04T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D02",
+      "purpose": "另一条没有选香港的工作日闹钟",
+      "now": "2026-12-31T20:46",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-01",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2026-12-31",
+        "hour": 7,
+        "minute": 40,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": true,
+        "reasonKinds": [
+          "NORMAL"
+        ],
+        "nextLocal": "2027-01-01T07:40",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D03",
+      "purpose": "普通星期日",
+      "now": "2026-12-31T20:46",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-03",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2026-12-31",
+        "hour": 7,
+        "minute": 30,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "hong-kong"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": false,
+        "reasonKinds": [
+          "REST"
+        ],
+        "nextLocal": "2027-01-04T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D04",
+      "purpose": "关闭的闹钟压过手动加响",
+      "now": "2026-12-31T20:46",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-01",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2026-12-31",
+        "hour": 7,
+        "minute": 30,
+        "mask": 31,
+        "enabled": false,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "hong-kong"
+        ],
+        "leaves": [],
+        "overrides": {
+          "2027-01-01": true
+        },
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": false,
+        "reasonKinds": [
+          "OFF"
+        ],
+        "nextLocal": null,
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D05",
+      "purpose": "跨年假期强制加响",
+      "now": "2026-12-31T20:46",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-01",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2026-12-31",
+        "hour": 7,
+        "minute": 30,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "hong-kong"
+        ],
+        "leaves": [],
+        "overrides": {
+          "2027-01-01": true
+        },
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": true,
+        "reasonKinds": [
+          "EXTRA"
+        ],
+        "nextLocal": "2027-01-01T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D06",
+      "purpose": "香港农历新年连续跳过",
+      "now": "2027-02-05T21:30",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-02-09",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-02-05",
+        "hour": 7,
+        "minute": 30,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "hong-kong"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": false,
+        "reasonKinds": [
+          "HOLIDAY"
+        ],
+        "nextLocal": "2027-02-10T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D07",
+      "purpose": "文件年假包含首尾，结束边界周四恢复",
+      "now": "2026-12-31T20:46",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-06",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2026-12-31",
+        "hour": 7,
+        "minute": 30,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "hong-kong",
+          "team"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": false,
+        "reasonKinds": [
+          "HOLIDAY"
+        ],
+        "nextLocal": "2027-01-07T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D08",
+      "purpose": "工作日未选这个休假清单",
+      "now": "2026-12-31T20:46",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-04",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2026-12-31",
+        "hour": 7,
+        "minute": 30,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "hong-kong"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": true,
+        "reasonKinds": [
+          "NORMAL"
+        ],
+        "nextLocal": "2027-01-04T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D09",
+      "purpose": "定时补班周日按闹钟的 07:30 响",
+      "now": "2027-01-30T12:00",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-31",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-30",
+        "hour": 7,
+        "minute": 30,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "mainland"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": true,
+        "reasonKinds": [
+          "MAKEUP"
+        ],
+        "nextLocal": "2027-01-31T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D10",
+      "purpose": "同标签不同时间，第二条也响",
+      "now": "2027-01-30T12:00",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-31",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-30",
+        "hour": 7,
+        "minute": 40,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "mainland"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": true,
+        "reasonKinds": [
+          "MAKEUP"
+        ],
+        "nextLocal": "2027-01-31T07:40",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D11",
+      "purpose": "单日手动跳过补班",
+      "now": "2027-01-30T12:00",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-31",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-30",
+        "hour": 7,
+        "minute": 30,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "mainland"
+        ],
+        "leaves": [],
+        "overrides": {
+          "2027-01-31": false
+        },
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": false,
+        "reasonKinds": [
+          "SKIP"
+        ],
+        "nextLocal": "2027-02-01T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D12",
+      "purpose": "个人休假优先于订阅补班",
+      "now": "2027-01-30T12:00",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-31",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-30",
+        "hour": 7,
+        "minute": 30,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "mainland"
+        ],
+        "leaves": [
+          {
+            "from": "2027-01-31",
+            "to": "2027-01-31",
+            "name": "年假"
+          }
+        ],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": false,
+        "reasonKinds": [
+          "LEAVE"
+        ],
+        "nextLocal": "2027-02-01T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D13",
+      "purpose": "共享休假只对选中者生效",
+      "now": "2027-01-30T12:00",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-31",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-30",
+        "hour": 7,
+        "minute": 30,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "mainland",
+          "my-leave"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [
+        {
+          "from": "2027-01-31",
+          "to": "2027-01-31",
+          "name": "年假"
+        }
+      ],
+      "expected": {
+        "ringsByRule": false,
+        "reasonKinds": [
+          "SHARED"
+        ],
+        "nextLocal": "2027-02-01T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D14",
+      "purpose": "未选共享，仍按订阅补班",
+      "now": "2027-01-30T12:00",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-31",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-30",
+        "hour": 7,
+        "minute": 30,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "mainland"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [
+        {
+          "from": "2027-01-31",
+          "to": "2027-01-31",
+          "name": "年假"
+        }
+      ],
+      "expected": {
+        "ringsByRule": true,
+        "reasonKinds": [
+          "MAKEUP"
+        ],
+        "nextLocal": "2027-01-31T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D15",
+      "purpose": "手动加响覆盖共享休假",
+      "now": "2027-01-30T12:00",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-31",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-30",
+        "hour": 7,
+        "minute": 30,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "mainland",
+          "my-leave"
+        ],
+        "leaves": [],
+        "overrides": {
+          "2027-01-31": true
+        },
+        "history": {}
+      },
+      "shared": [
+        {
+          "from": "2027-01-31",
+          "to": "2027-01-31",
+          "name": "年假"
+        }
+      ],
+      "expected": {
+        "ringsByRule": true,
+        "reasonKinds": [
+          "EXTRA"
+        ],
+        "nextLocal": "2027-01-31T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D16",
+      "purpose": "春节假期结束次日为第二个补班周日",
+      "now": "2027-02-04T12:00",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-02-13",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-02-04",
+        "hour": 7,
+        "minute": 30,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "mainland"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": false,
+        "reasonKinds": [
+          "HOLIDAY"
+        ],
+        "nextLocal": "2027-02-14T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D17",
+      "purpose": "一次性订阅补班不增加其他日期",
+      "now": "2027-01-30T12:00",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-31",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-02-01",
+        "hour": 7,
+        "minute": 30,
+        "mask": 0,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "mainland"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": false,
+        "reasonKinds": [
+          "REST"
+        ],
+        "nextLocal": "2027-02-01T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D18",
+      "purpose": "一次性的指定日恰逢补班",
+      "now": "2027-01-30T12:00",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-31",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-31",
+        "hour": 7,
+        "minute": 30,
+        "mask": 0,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "mainland"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": true,
+        "reasonKinds": [
+          "NORMAL"
+        ],
+        "nextLocal": "2027-01-31T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D19",
+      "purpose": "一次性已在香港假期被排除",
+      "now": "2026-12-31T20:46",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-01",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-01",
+        "hour": 7,
+        "minute": 30,
+        "mask": 0,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "hong-kong"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": false,
+        "reasonKinds": [
+          "HOLIDAY"
+        ],
+        "nextLocal": null,
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D20",
+      "purpose": "一次性也可显式加响周末",
+      "now": "2027-01-30T12:00",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-31",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-27",
+        "hour": 7,
+        "minute": 30,
+        "mask": 0,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [],
+        "leaves": [],
+        "overrides": {
+          "2027-01-31": true
+        },
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": true,
+        "reasonKinds": [
+          "EXTRA"
+        ],
+        "nextLocal": "2027-01-31T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D21",
+      "purpose": "已响过同一天，不重复登记",
+      "now": "2027-01-05T05:10",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-05",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-05",
+        "hour": 7,
+        "minute": 30,
+        "mask": 0,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "hong-kong"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {
+          "2027-01-05": "fired"
+        }
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": true,
+        "reasonKinds": [
+          "NORMAL"
+        ],
+        "nextLocal": null,
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D22",
+      "purpose": "已响过的一次性，重新保存未来 09:15",
+      "now": "2027-01-05T08:10",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-05",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-05",
+        "hour": 9,
+        "minute": 15,
+        "mask": 0,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "hong-kong"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": true,
+        "reasonKinds": [
+          "NORMAL"
+        ],
+        "nextLocal": "2027-01-05T09:15",
+        "uncovered": false
+      },
+      "previous": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-05",
+        "hour": 7,
+        "minute": 30,
+        "mask": 0,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "hong-kong"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {
+          "2027-01-05": "fired"
+        }
+      }
+    },
+    {
+      "id": "D23",
+      "purpose": "错过后重新保存未来时刻",
+      "now": "2027-01-05T08:10",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-05",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-05",
+        "hour": 9,
+        "minute": 30,
+        "mask": 0,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "hong-kong"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": true,
+        "reasonKinds": [
+          "NORMAL"
+        ],
+        "nextLocal": "2027-01-05T09:30",
+        "uncovered": false
+      },
+      "previous": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-05",
+        "hour": 7,
+        "minute": 30,
+        "mask": 0,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "hong-kong"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {
+          "2027-01-05": "missed"
+        }
+      }
+    },
+    {
+      "id": "D24",
+      "purpose": "当前分钟已到，建议一次性日期顺延",
+      "now": "2027-01-05T07:30",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-05",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-05",
+        "hour": 7,
+        "minute": 30,
+        "mask": 0,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": true,
+        "reasonKinds": [
+          "NORMAL"
+        ],
+        "nextLocal": null,
+        "uncovered": false,
+        "suggestedOnceDate": "2027-01-06"
+      }
+    },
+    {
+      "id": "D25",
+      "purpose": "今天稍后能响，建议今天",
+      "now": "2027-01-05T07:29",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-05",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-05",
+        "hour": 7,
+        "minute": 30,
+        "mask": 0,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": true,
+        "reasonKinds": [
+          "NORMAL"
+        ],
+        "nextLocal": "2027-01-05T07:30",
+        "uncovered": false,
+        "suggestedOnceDate": "2027-01-05"
+      }
+    },
+    {
+      "id": "D26",
+      "purpose": "今天虽未到时但被假期排除，建议次日",
+      "now": "2027-01-01T06:00",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-01",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-01-01",
+        "hour": 7,
+        "minute": 30,
+        "mask": 0,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "hong-kong"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": false,
+        "reasonKinds": [
+          "HOLIDAY"
+        ],
+        "nextLocal": null,
+        "uncovered": false,
+        "suggestedOnceDate": "2027-01-02"
+      }
+    },
+    {
+      "id": "D27",
+      "purpose": "仅香港来源覆盖不足时回退到星期",
+      "now": "2027-12-31T20:46",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2028-01-03",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-12-31",
+        "hour": 7,
+        "minute": 30,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "hong-kong"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": true,
+        "reasonKinds": [
+          "NORMAL"
+        ],
+        "nextLocal": "2028-01-03T07:30",
+        "uncovered": true
+      }
+    },
+    {
+      "id": "D28",
+      "purpose": "海外当地时间仍按当地日期处理全天假与闹钟",
+      "now": "2026-12-31T20:46",
+      "zone": "America/Los_Angeles",
+      "viewDate": "2027-01-01",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2026-12-31",
+        "hour": 7,
+        "minute": 30,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [
+          "hong-kong"
+        ],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": false,
+        "reasonKinds": [
+          "HOLIDAY"
+        ],
+        "nextLocal": "2027-01-04T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D29",
+      "purpose": "超长个人休假中间的明确单日加响",
+      "now": "2026-12-31T22:00",
+      "zone": "Asia/Shanghai",
+      "viewDate": "2027-01-10",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2026-12-31",
+        "hour": 7,
+        "minute": 30,
+        "mask": 31,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [],
+        "leaves": [
+          {
+            "from": "2027-01-01",
+            "to": "2027-08-31",
+            "name": "年假"
+          }
+        ],
+        "overrides": {
+          "2027-01-10": true
+        },
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": true,
+        "reasonKinds": [
+          "EXTRA"
+        ],
+        "nextLocal": "2027-01-10T07:30",
+        "uncovered": false
+      }
+    },
+    {
+      "id": "D30",
+      "purpose": "跨夏令时跳时，缺失的 02:30 按系统时区解析",
+      "now": "2027-03-13T23:00",
+      "zone": "America/New_York",
+      "viewDate": "2027-03-14",
+      "alarm": {
+        "id": "alarm-A",
+        "label": "上班",
+        "date": "2027-03-13",
+        "hour": 2,
+        "minute": 30,
+        "mask": 127,
+        "enabled": true,
+        "volume": 75,
+        "snooze": 5,
+        "vibrate": true,
+        "sources": [],
+        "leaves": [],
+        "overrides": {},
+        "history": {}
+      },
+      "shared": [],
+      "expected": {
+        "ringsByRule": true,
+        "reasonKinds": [
+          "NORMAL"
+        ],
+        "nextLocal": "2027-03-14T03:30",
+        "uncovered": false
+      }
+    }
+  ]
+}

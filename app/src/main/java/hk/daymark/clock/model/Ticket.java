@@ -1,0 +1,67 @@
+package hk.daymark.clock.model;
+
+public class Ticket {
+    public String alarm;
+    public String date;
+    public String label;
+    public String tone;
+    public String key;
+    public String token;
+    public long due;
+    public long started;
+    public int volume;
+    public int delay;
+    public boolean vibrating;
+    public boolean nap;
+    public int scheduleVersion;
+    public boolean registered;
+    public long dueElapsed;
+
+    public Ticket() {
+        this.alarm = "";
+        this.date = "";
+        this.label = "";
+        this.tone = "";
+        this.key = "";
+        this.token = "";
+        this.registered = false;
+        this.dueElapsed = 0L;
+    }
+
+    public static String regularKey(String alarmId) {
+        return alarmId + "/regular";
+    }
+
+    public static String napKey(String alarmId, String date) {
+        return alarmId + "/nap/" + date;
+    }
+
+    public static String regularToken(String key, String date, long due, int scheduleVersion) {
+        String base = key + "/" + date + "/" + due;
+        return scheduleVersion != 0 ? base + "/" + scheduleVersion : base;
+    }
+
+    public static String napToken(String key, long due, int scheduleVersion) {
+        return key + "/" + due + "/" + scheduleVersion;
+    }
+
+    public Ticket copy() {
+        Ticket c = new Ticket();
+        c.alarm = alarm;
+        c.date = date;
+        c.label = label;
+        c.tone = tone;
+        c.key = key;
+        c.token = token;
+        c.due = due;
+        c.started = started;
+        c.volume = volume;
+        c.delay = delay;
+        c.vibrating = vibrating;
+        c.nap = nap;
+        c.scheduleVersion = scheduleVersion;
+        c.registered = registered;
+        c.dueElapsed = dueElapsed;
+        return c;
+    }
+}

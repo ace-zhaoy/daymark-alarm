@@ -1,0 +1,494 @@
+package hk.daymark.clock;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.media.RingtoneManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.time.LocalDate;
+import java.util.ArrayDeque;
+import java.util.Deque;
+
+import hk.daymark.clock.data.Prefs;
+import hk.daymark.clock.data.Store;
+import hk.daymark.clock.model.Alarm;
+import hk.daymark.clock.model.Leave;
+import hk.daymark.clock.model.Source;
+import hk.daymark.clock.model.State;
+import hk.daymark.clock.system.AlarmScheduler;
+import hk.daymark.clock.system.AppUpdater;
+import hk.daymark.clock.ui.AlarmEditorScreen;
+import hk.daymark.clock.ui.AlarmsTab;
+import hk.daymark.clock.ui.CalendarTab;
+import hk.daymark.clock.ui.HolidaysTab;
+import hk.daymark.clock.ui.ImportScreens;
+import hk.daymark.clock.ui.NavHost;
+import hk.daymark.clock.ui.SettingsTab;
+import hk.daymark.clock.ui.Ui;
+
+public class MainActivity extends Activity implements NavHost {
+    private static final int REQ_RINGTONE = 301;
+    private static final int REQ_OPEN_DOC = 302;
+    private static final int REQ_PERM_CALENDAR = 401;
+    private static final int REQ_PERM_NOTIF = 402;
+    private static final String KEY_TAB = "tab";
+
+    private FrameLayout pageHost;
+    private LinearLayout bottomNav;
+    private State state;
+    private int currentTab = 0;
+
+    private final CalendarTab calendarTab = new CalendarTab();
+    private final Deque<Screen> backStack = new ArrayDeque<>();
+
+    private UriCallback pendingRingtoneCb;
+    private UriCallback pendingDocCb;
+    private Runnable pendingCalPermCb;
+
+    private final BroadcastReceiver uiTickReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            String act = intent.getAction();
+            if (Intent.ACTION_TIME_TICK.equals(act)) {
+                AlarmScheduler.reconcile(MainActivity.this, false);
+                if (backStack.isEmpty()) {
+                    state = Store.loadState(MainActivity.this);
+                    render();
+                }
+            } else if (AlarmScheduler.ACTION_ACTIVE_CHANGED.equals(act)) {
+                state = Store.loadState(MainActivity.this);
+                render();
+            }
+        }
+    };
+
+    @Override
+    protected void attachBaseContext(Context newBase) {
+        super.attachBaseContext(Prefs.wrapLocale(newBase));
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) {
+            currentTab = savedInstanceState.getInt(KEY_TAB, 0);
+        }
+
+        AlarmScheduler.ensureNotificationChannel(this);
+        state = Store.loadState(this);
+        // Cold start forces re-registration in case OS force-stopped the app
+        AlarmScheduler.reconcile(this, savedInstanceState == null);
+        RefreshJob.scheduleAll(this);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Ui.PAPER);
+        root.setFitsSystemWindows(true);
+
+        pageHost = new FrameLayout(this);
+        pageHost.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(pageHost);
+
+        bottomNav = new LinearLayout(this);
+        bottomNav.setOrientation(LinearLayout.VERTICAL);
+        bottomNav.setBackgroundColor(Ui.PAPER);
+        root.addView(bottomNav, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        setContentView(root);
+        render();
+        if (savedInstanceState == null && BuildConfig.ENABLE_IN_APP_UPDATE) {
+            AppUpdater.checkOnColdStart(this);
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        IntentFilter f = new IntentFilter();
+        f.addAction(Intent.ACTION_TIME_TICK);
+        f.addAction(AlarmScheduler.ACTION_ACTIVE_CHANGED);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(uiTickReceiver, f, RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(uiTickReceiver, f);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        state = Store.loadState(this);
+        AlarmScheduler.reconcile(this, false);
+        AppUpdater.resumePendingInstallIfAllowed(this);
+        if (!backStack.isEmpty()) {
+            backStack.peek().onResume();
+        }
+        render();
+    }
+
+    @Override
+    protected void onPause() {
+        if (!backStack.isEmpty()) {
+            backStack.peek().onPause();
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        try {
+            unregisterReceiver(uiTickReceiver);
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt(KEY_TAB, currentTab);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (!backStack.isEmpty()) {
+            Screen top = backStack.peek();
+            if (top != null && top.onBackPressed()) {
+                return;
+            }
+            popScreen();
+            return;
+        }
+        if (currentTab != 0) {
+            switchTab(0);
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    private void render() {
+        pageHost.removeAllViews();
+        if (!backStack.isEmpty()) {
+            bottomNav.setVisibility(View.GONE);
+            View v = backStack.peek().buildView();
+            pageHost.addView(v, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        } else {
+            bottomNav.setVisibility(View.VISIBLE);
+            rebuildBottomNav();
+            View tabView;
+            switch (currentTab) {
+                case 1:
+                    tabView = calendarTab.build(this);
+                    break;
+                case 2:
+                    tabView = HolidaysTab.build(this);
+                    break;
+                case 3:
+                    tabView = SettingsTab.build(this);
+                    break;
+                case 0:
+                default:
+                    tabView = AlarmsTab.build(this);
+                    break;
+            }
+            pageHost.addView(tabView, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+    }
+
+    private void rebuildBottomNav() {
+        bottomNav.removeAllViews();
+        View topDiv = new View(this);
+        topDiv.setBackgroundColor(Ui.EDGE);
+        bottomNav.addView(topDiv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(Ui.dp(this, 6), Ui.dp(this, 4), Ui.dp(this, 6), Ui.dp(this, 4));
+
+        int[] icons = new int[]{
+                R.drawable.ui_alarm_clock,
+                R.drawable.ui_calendar_days,
+                R.drawable.ui_layers,
+                R.drawable.ui_sliders_horizontal
+        };
+        int[] labels = new int[]{
+                R.string.alarms,
+                R.string.calendar,
+                R.string.sources,
+                R.string.settings
+        };
+
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            boolean sel = (idx == currentTab);
+
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            item.setMinimumHeight(Ui.dp(this, 47));
+            item.setClickable(true);
+            item.setFocusable(true);
+            item.setOnClickListener(v -> switchTab(idx));
+
+            FrameLayout pill = new FrameLayout(this);
+            if (sel) {
+                pill.setBackground(Ui.rounded(this, Ui.MINT, 12));
+            }
+            ImageView iv = new ImageView(this);
+            iv.setImageResource(icons[i]);
+            iv.setColorFilter(sel ? Ui.GREEN : Ui.MUTED);
+            pill.addView(iv, new FrameLayout.LayoutParams(Ui.dp(this, 19), Ui.dp(this, 19), Gravity.CENTER));
+            item.addView(pill, new LinearLayout.LayoutParams(Ui.dp(this, 47), Ui.dp(this, 25)));
+
+            TextView tv = Ui.text(this, getString(labels[i]), 11, sel ? Ui.GREEN : Ui.MUTED,
+                    sel ? Ui.TF_MEDIUM : Ui.TF_REGULAR);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.topMargin = Ui.dp(this, 2);
+            tv.setLayoutParams(tlp);
+            item.addView(tv);
+
+            row.addView(item, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+
+        bottomNav.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    // ---- NavHost Implementation ----
+
+    @Override
+    public Activity activity() {
+        return this;
+    }
+
+    @Override
+    public State state() {
+        if (state == null) state = Store.loadState(this);
+        return state;
+    }
+
+    @Override
+    public void saveAndReconcile() {
+        Store.saveState(this, state());
+        AlarmScheduler.reconcile(this, false);
+        render();
+    }
+
+    @Override
+    public void refreshUi() {
+        render();
+    }
+
+    @Override
+    public void switchTab(int tabIndex) {
+        currentTab = tabIndex;
+        while (!backStack.isEmpty()) {
+            Screen s = backStack.pop();
+            s.onPause();
+        }
+        render();
+    }
+
+    @Override
+    public void pushScreen(Screen screen) {
+        if (!backStack.isEmpty()) {
+            backStack.peek().onPause();
+        }
+        backStack.push(screen);
+        render();
+    }
+
+    @Override
+    public void popScreen() {
+        if (!backStack.isEmpty()) {
+            Screen s = backStack.pop();
+            s.onPause();
+        }
+        if (!backStack.isEmpty()) {
+            backStack.peek().onResume();
+        }
+        render();
+    }
+
+    @Override
+    public void popScreens(int count) {
+        for (int i = 0; i < count && !backStack.isEmpty(); i++) {
+            Screen s = backStack.pop();
+            s.onPause();
+        }
+        if (!backStack.isEmpty()) {
+            backStack.peek().onResume();
+        }
+        render();
+    }
+
+    @Override
+    public void openNewAlarm() {
+        pushScreen(new AlarmEditorScreen(this, null));
+    }
+
+    @Override
+    public void openEditAlarm(String alarmId) {
+        Alarm a = state().findAlarm(alarmId);
+        if (a != null) {
+            pushScreen(new AlarmEditorScreen(this, a));
+        }
+    }
+
+    @Override
+    public void openDayDetail(LocalDate date, String preselectedAlarmId) {
+        pushScreen(new CalendarTab.DayDetailScreen(this, date, preselectedAlarmId));
+    }
+
+    @Override
+    public void openHkOfficialDetail() {
+        pushScreen(new HolidaysTab.HkOfficialDetailScreen(this));
+    }
+
+    @Override
+    public void openMyLeaves() {
+        pushScreen(new HolidaysTab.MyLeavesScreen(this));
+    }
+
+    @Override
+    public void openEditLeave(Leave existing, Alarm contextAlarm, Runnable onSaved) {
+        pushScreen(new HolidaysTab.EditLeaveScreen(this, existing, contextAlarm, onSaved));
+    }
+
+    @Override
+    public void openImportChoose(String preselectedAlarmId) {
+        pushScreen(new ImportScreens.ImportChooseScreen(this, preselectedAlarmId));
+    }
+
+    @Override
+    public void openImportUrl(Source existingSource, String preselectedAlarmId) {
+        pushScreen(new ImportScreens.ImportUrlScreen(this, existingSource, preselectedAlarmId));
+    }
+
+    @Override
+    public void openImportFile(Source existingSource, String preselectedAlarmId) {
+        pushScreen(new ImportScreens.ImportFileScreen(this, existingSource, preselectedAlarmId));
+    }
+
+    @Override
+    public void openImportPhone(Source existingSource, String preselectedAlarmId) {
+        pushScreen(new ImportScreens.ImportPhoneScreen(this, existingSource, preselectedAlarmId));
+    }
+
+    @Override
+    public void openImportPreview(ImportDraft draft) {
+        pushScreen(new ImportScreens.ImportPreviewScreen(this, draft));
+    }
+
+    @Override
+    public void openSourceDetail(String sourceId) {
+        pushScreen(new ImportScreens.SourceDetailScreen(this, sourceId));
+    }
+
+    @Override
+    public void launchRingtonePicker(String currentUri, UriCallback cb) {
+        pendingRingtoneCb = cb;
+        Intent intent = new Intent(RingtoneManager.ACTION_RINGTONE_PICKER);
+        intent.putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM);
+        intent.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true);
+        intent.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false);
+        if (currentUri != null && !currentUri.isEmpty()) {
+            intent.putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.parse(currentUri));
+        }
+        try {
+            startActivityForResult(intent, REQ_RINGTONE);
+        } catch (Exception e) {
+            showToast(getString(R.string.system_unavailable));
+        }
+    }
+
+    @Override
+    public void launchOpenDocument(UriCallback cb) {
+        pendingDocCb = cb;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"text/calendar", "application/ics", "*/*"});
+        try {
+            startActivityForResult(intent, REQ_OPEN_DOC);
+        } catch (Exception e) {
+            showToast(getString(R.string.system_unavailable));
+        }
+    }
+
+    @Override
+    public void requestCalendarPermission(Runnable onResult) {
+        if (checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) {
+            if (onResult != null) onResult.run();
+            return;
+        }
+        pendingCalPermCb = onResult;
+        requestPermissions(new String[]{Manifest.permission.READ_CALENDAR}, REQ_PERM_CALENDAR);
+    }
+
+    @Override
+    public void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_PERM_NOTIF);
+            }
+        }
+    }
+
+    @Override
+    public void showToast(String msg) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_RINGTONE) {
+            UriCallback cb = pendingRingtoneCb;
+            pendingRingtoneCb = null;
+            if (resultCode == RESULT_OK && data != null && cb != null) {
+                Uri picked = data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI);
+                cb.onResult(picked);
+            }
+        } else if (requestCode == REQ_OPEN_DOC) {
+            UriCallback cb = pendingDocCb;
+            pendingDocCb = null;
+            if (resultCode == RESULT_OK && data != null && cb != null) {
+                cb.onResult(data.getData());
+            }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_PERM_CALENDAR) {
+            Runnable cb = pendingCalPermCb;
+            pendingCalPermCb = null;
+            if (cb != null) cb.run();
+        } else if (requestCode == REQ_PERM_NOTIF) {
+            render();
+        }
+    }
+}

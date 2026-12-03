@@ -1,0 +1,595 @@
+package hk.daymark.clock.logic;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+
+import hk.daymark.clock.model.Alarm;
+import hk.daymark.clock.model.DayEval;
+import hk.daymark.clock.model.DayEval.Reason;
+import hk.daymark.clock.model.DayEval.ReasonKind;
+import hk.daymark.clock.model.Leave;
+import hk.daymark.clock.model.Source;
+import hk.daymark.clock.model.State;
+import hk.daymark.clock.model.Ticket;
+import hk.daymark.clock.model.TicketBook;
+
+public final class DateRules {
+    private static final int MAX_SEARCH_DAYS = 1500;
+
+    private DateRules() {
+    }
+
+    public static class SkippedBefore {
+        public final LocalDate date;
+        public final DayEval eval;
+
+        public SkippedBefore(LocalDate date, DayEval eval) {
+            this.date = date;
+            this.eval = eval;
+        }
+    }
+
+    public static class NextOccurrence {
+        public final LocalDate date;
+        public final ZonedDateTime trigger;
+        public final DayEval eval;
+        public final SkippedBefore skippedBefore;
+        public final boolean uncovered;
+
+        public NextOccurrence(LocalDate date, ZonedDateTime trigger, DayEval eval,
+                              SkippedBefore skippedBefore, boolean uncovered) {
+            this.date = date;
+            this.trigger = trigger;
+            this.eval = eval;
+            this.skippedBefore = skippedBefore;
+            this.uncovered = uncovered;
+        }
+    }
+
+    public static boolean isHkUncovered(Alarm alarm, State state, LocalDate date) {
+        if (alarm == null || !alarm.enabled || date == null || !alarm.usesHongKong()) {
+            return false;
+        }
+        Source hk = state != null && state.sources != null ? state.sources.get(Source.HK_ID) : null;
+        if (hk == null || hk.years == null || hk.years.isEmpty()) {
+            return true;
+        }
+        return !hk.years.contains(date.getYear());
+    }
+
+    public static DayEval evaluateDay(Alarm alarm, State state, LocalDate date) {
+        alarm.normalize();
+        boolean uncovered = isHkUncovered(alarm, state, date);
+
+        // Layer 1: Alarm disabled
+        if (!alarm.enabled) {
+            return new DayEval(false, Collections.singletonList(new Reason(ReasonKind.OFF, "", "", "")), false);
+        }
+
+        String dayKey = date.toString();
+
+        // Layer 2: Explicit per-day override
+        if (alarm.overrides.containsKey(dayKey)) {
+            Boolean choice = alarm.overrides.get(dayKey);
+            if (Boolean.TRUE.equals(choice)) {
+                return new DayEval(true, Collections.singletonList(new Reason(ReasonKind.EXTRA, "", "", "")), uncovered);
+            } else if (Boolean.FALSE.equals(choice)) {
+                return new DayEval(false, Collections.singletonList(new Reason(ReasonKind.SKIP, "", "", "")), uncovered);
+            }
+        }
+
+        // For one-time alarms on dates other than their scheduled date, they are simply not scheduled (REST)
+        if (alarm.isOnce() && !dayKey.equals(alarm.date)) {
+            return new DayEval(false, Collections.singletonList(new Reason(ReasonKind.REST, "", "", "")), uncovered);
+        }
+
+        // Layer 3: Private leave, shared leave, holiday sources
+        List<Reason> skipReasons = new ArrayList<>();
+
+        for (Leave l : alarm.leaves) {
+            if (l.contains(date)) {
+                skipReasons.add(new Reason(ReasonKind.LEAVE, "", "", l.name != null ? l.name : ""));
+            }
+        }
+
+        if (alarm.usesShared() && state != null && state.shared != null) {
+            for (Leave l : state.shared) {
+                if (l.contains(date)) {
+                    skipReasons.add(new Reason(ReasonKind.SHARED, Source.SHARED_ID, "", l.name != null ? l.name : ""));
+                }
+            }
+        }
+
+        List<Reason> makeupReasons = new ArrayList<>();
+        if (state != null && state.sources != null) {
+            for (String srcId : alarm.sources) {
+                if (Source.SHARED_ID.equals(srcId)) continue;
+                Source src = state.sources.get(srcId);
+                if (src == null || src.days == null) continue;
+                List<String> titles = src.days.get(dayKey);
+                if (titles == null || titles.isEmpty()) continue;
+                for (String title : titles) {
+                    if (Source.HK_ID.equals(srcId) || !WorkdayMatcher.isMakeupWorkdayTitle(title)) {
+                        skipReasons.add(new Reason(ReasonKind.HOLIDAY, srcId, src.title, title));
+                    } else if (!alarm.isOnce()) {
+                        makeupReasons.add(new Reason(ReasonKind.MAKEUP, srcId, src.title, title));
+                    }
+                }
+            }
+        }
+
+        if (!skipReasons.isEmpty()) {
+            return new DayEval(false, skipReasons, uncovered);
+        }
+
+        // Layer 4: Makeup workday for repeating alarms
+        if (!alarm.isOnce() && !makeupReasons.isEmpty()) {
+            return new DayEval(true, makeupReasons, uncovered);
+        }
+
+        // Layer 5: Normal once date or weekday bitmask
+        if (alarm.isOnce()) {
+            if (dayKey.equals(alarm.date)) {
+                return new DayEval(true, Collections.singletonList(new Reason(ReasonKind.NORMAL, "", "", "")), uncovered);
+            }
+            return new DayEval(false, Collections.singletonList(new Reason(ReasonKind.REST, "", "", "")), uncovered);
+        } else {
+            int bit = 1 << (date.getDayOfWeek().getValue() - 1);
+            if ((alarm.mask & bit) != 0) {
+                return new DayEval(true, Collections.singletonList(new Reason(ReasonKind.NORMAL, "", "", "")), uncovered);
+            }
+            return new DayEval(false, Collections.singletonList(new Reason(ReasonKind.REST, "", "", "")), uncovered);
+        }
+    }
+
+    public static ZonedDateTime triggerTime(LocalDate date, int hour, int minute, ZoneId zone) {
+        return ZonedDateTime.of(date, LocalTime.of(hour, minute), zone);
+    }
+
+    /**
+     * Whether this alarm would normally ring on the given date (by weekday mask, one-time date,
+     * or makeup workday) ignoring holiday/leave exclusions. Used by calendar markers and the
+     * 5-day strip so rest-day holidays (e.g. Saturday Boxing Day for a Mon-Fri alarm) are not
+     * shown as skipped.
+     */
+    public static boolean isScheduledBase(Alarm alarm, State state, LocalDate date) {
+        if (alarm == null || date == null) return false;
+        String dayKey = date.toString();
+        if (alarm.isOnce()) {
+            return dayKey.equals(alarm.date);
+        }
+        int bit = 1 << (date.getDayOfWeek().getValue() - 1);
+        if ((alarm.mask & bit) != 0) {
+            return true;
+        }
+        if (state != null && state.sources != null && alarm.sources != null) {
+            for (String srcId : alarm.sources) {
+                if (Source.SHARED_ID.equals(srcId) || Source.HK_ID.equals(srcId)) continue;
+                Source src = state.sources.get(srcId);
+                if (src == null || src.days == null) continue;
+                List<String> titles = src.days.get(dayKey);
+                if (titles == null) continue;
+                for (String t : titles) {
+                    if (WorkdayMatcher.isMakeupWorkdayTitle(t)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    public static boolean isConsumed(Alarm alarm, String dayKey) {
+        alarm.normalize();
+        return alarm.history.containsKey(dayKey) && !alarm.rearmedDates.contains(dayKey);
+    }
+
+    public static NextOccurrence nextOccurrence(Alarm alarm, State state, Instant now, ZoneId zone) {
+        alarm.normalize();
+        if (!alarm.enabled) {
+            return null;
+        }
+
+        LocalDate today = now.atZone(zone).toLocalDate();
+
+        if (alarm.isOnce()) {
+            TreeSet<LocalDate> candidates = new TreeSet<>();
+            if (alarm.date != null && !alarm.date.isEmpty()) {
+                try {
+                    candidates.add(LocalDate.parse(alarm.date));
+                } catch (Exception ignored) {
+                }
+            }
+            for (Map.Entry<String, Boolean> e : alarm.overrides.entrySet()) {
+                if (Boolean.TRUE.equals(e.getValue())) {
+                    try {
+                        candidates.add(LocalDate.parse(e.getKey()));
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+
+            SkippedBefore firstSkip = null;
+            for (LocalDate d : candidates) {
+                String dk = d.toString();
+                ZonedDateTime trig = triggerTime(d, alarm.hour, alarm.minute, zone);
+                if (!trig.toInstant().isAfter(now)) continue;
+                if (isConsumed(alarm, dk)) continue;
+
+                DayEval eval = evaluateDay(alarm, state, d);
+                if (eval.ringsByRule) {
+                    return new NextOccurrence(d, trig, eval, firstSkip, eval.uncovered);
+                } else if (firstSkip == null && isSkipReason(eval.primaryKind())) {
+                    firstSkip = new SkippedBefore(d, eval);
+                }
+            }
+            return null;
+        }
+
+        // Repeating alarm: check up to MAX_SEARCH_DAYS plus any extra overrides beyond
+        SkippedBefore firstSkip = null;
+        for (int i = 0; i <= MAX_SEARCH_DAYS; i++) {
+            LocalDate d = today.plusDays(i);
+            String dk = d.toString();
+            ZonedDateTime trig = triggerTime(d, alarm.hour, alarm.minute, zone);
+            if (!trig.toInstant().isAfter(now)) continue;
+            if (isConsumed(alarm, dk)) continue;
+
+            DayEval eval = evaluateDay(alarm, state, d);
+            if (eval.ringsByRule) {
+                return new NextOccurrence(d, trig, eval, firstSkip, eval.uncovered);
+            }
+            if (firstSkip == null && isSkipReason(eval.primaryKind())) {
+                if (eval.primaryKind() == ReasonKind.SKIP || wouldRingWithoutSkip(alarm, state, d)) {
+                    firstSkip = new SkippedBefore(d, eval);
+                }
+            }
+        }
+
+        // Also check far-future explicit extra overrides beyond MAX_SEARCH_DAYS
+        LocalDate horizon = today.plusDays(MAX_SEARCH_DAYS);
+        for (Map.Entry<String, Boolean> e : alarm.overrides.entrySet()) {
+            if (!Boolean.TRUE.equals(e.getValue())) continue;
+            try {
+                LocalDate d = LocalDate.parse(e.getKey());
+                if (!d.isAfter(horizon)) continue;
+                String dk = d.toString();
+                ZonedDateTime trig = triggerTime(d, alarm.hour, alarm.minute, zone);
+                if (!trig.toInstant().isAfter(now) || isConsumed(alarm, dk)) continue;
+                DayEval eval = evaluateDay(alarm, state, d);
+                if (eval.ringsByRule) {
+                    return new NextOccurrence(d, trig, eval, firstSkip, eval.uncovered);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    public static SkippedBefore findSkippedBeforeWithoutNext(Alarm alarm, State state, Instant now, ZoneId zone) {
+        alarm.normalize();
+        if (!alarm.enabled) return null;
+        if (alarm.isOnce() && alarm.date != null && !alarm.date.isEmpty()) {
+            try {
+                LocalDate d = LocalDate.parse(alarm.date);
+                ZonedDateTime trig = triggerTime(d, alarm.hour, alarm.minute, zone);
+                if (trig.toInstant().isAfter(now) && !isConsumed(alarm, d.toString())) {
+                    DayEval eval = evaluateDay(alarm, state, d);
+                    if (!eval.ringsByRule && isSkipReason(eval.primaryKind())) {
+                        return new SkippedBefore(d, eval);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static boolean isSkipReason(ReasonKind kind) {
+        return kind == ReasonKind.HOLIDAY
+                || kind == ReasonKind.LEAVE
+                || kind == ReasonKind.SHARED
+                || kind == ReasonKind.SKIP;
+    }
+
+    private static boolean wouldRingWithoutSkip(Alarm alarm, State state, LocalDate date) {
+        if (alarm.isOnce()) {
+            return date.toString().equals(alarm.date);
+        }
+        int bit = 1 << (date.getDayOfWeek().getValue() - 1);
+        if ((alarm.mask & bit) != 0) return true;
+        if (state != null && state.sources != null) {
+            String dk = date.toString();
+            for (String srcId : alarm.sources) {
+                if (Source.SHARED_ID.equals(srcId) || Source.HK_ID.equals(srcId)) continue;
+                Source src = state.sources.get(srcId);
+                if (src != null && src.days != null && WorkdayMatcher.hasMakeup(src.days.get(dk))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Suggests today if the one-time alarm has a valid future ring today; otherwise tomorrow.
+     */
+    public static LocalDate suggestedOnceDate(Alarm draft, State state, Instant now, ZoneId zone) {
+        LocalDate today = now.atZone(zone).toLocalDate();
+        Alarm probe = draft.copy();
+        probe.mask = Alarm.MASK_ONCE;
+        probe.date = today.toString();
+        probe.enabled = true;
+
+        ZonedDateTime trig = triggerTime(today, probe.hour, probe.minute, zone);
+        if (trig.toInstant().isAfter(now) && !isConsumed(probe, today.toString())) {
+            DayEval eval = evaluateDay(probe, state, today);
+            if (eval.ringsByRule) {
+                return today;
+            }
+        }
+        return today.plusDays(1);
+    }
+
+    /**
+     * Applies save semantics when editing an existing alarm (or creating a new one).
+     * Preserves history from previous, increments scheduleVersion when schedule changes,
+     * rearms once alarms saved to a valid future time on a date that previously had history,
+     * and preserves repeating alarm same-day history when only label/sound changed.
+     */
+    public static Alarm prepareSave(Alarm previous, Alarm draft, State state, Instant now, ZoneId zone) {
+        Alarm saved = draft.copy();
+        saved.normalize();
+        if (previous == null) {
+            return saved;
+        }
+        previous.normalize();
+
+        // Carry forward persistence fields if draft omitted them
+        if (saved.history.isEmpty() && !previous.history.isEmpty()) {
+            saved.history = new TreeMap<>(previous.history);
+        }
+        if (saved.rearmedDates.isEmpty() && !previous.rearmedDates.isEmpty()) {
+            saved.rearmedDates = new LinkedHashSet<>(previous.rearmedDates);
+        }
+        if (saved.scheduleVersion < previous.scheduleVersion) {
+            saved.scheduleVersion = previous.scheduleVersion;
+        }
+        if (saved.undoDate == null && previous.undoDate != null) {
+            saved.undoDate = previous.undoDate;
+            saved.undoChoice = previous.undoChoice;
+        }
+
+        boolean timeChanged = saved.hour != previous.hour || saved.minute != previous.minute;
+        boolean scheduleChanged = timeChanged
+                || saved.mask != previous.mask
+                || !Objects.equals(saved.date, previous.date)
+                || saved.enabled != previous.enabled
+                || !Objects.equals(saved.sources, previous.sources)
+                || !Objects.equals(saved.overrides, previous.overrides)
+                || leavesChanged(previous.leaves, saved.leaves);
+
+        // Changing time invalidates temporary skip-next undo binding
+        if (timeChanged) {
+            saved.undoDate = null;
+            saved.undoChoice = null;
+        }
+
+        boolean rearmed = false;
+        if (saved.enabled) {
+            if (saved.isOnce() && saved.date != null && !saved.date.isEmpty()) {
+                try {
+                    LocalDate d = LocalDate.parse(saved.date);
+                    ZonedDateTime trig = triggerTime(d, saved.hour, saved.minute, zone);
+                    if (trig.toInstant().isAfter(now) && saved.history.containsKey(saved.date)) {
+                        saved.rearmedDates.add(saved.date);
+                        rearmed = true;
+                    }
+                } catch (Exception ignored) {
+                }
+            } else if (!saved.isOnce() && timeChanged) {
+                LocalDate today = now.atZone(zone).toLocalDate();
+                String tk = today.toString();
+                ZonedDateTime trig = triggerTime(today, saved.hour, saved.minute, zone);
+                if (trig.toInstant().isAfter(now) && saved.history.containsKey(tk)) {
+                    saved.rearmedDates.add(tk);
+                    rearmed = true;
+                }
+            }
+        }
+
+        if (scheduleChanged || rearmed) {
+            saved.scheduleVersion = previous.scheduleVersion + 1;
+        }
+        return saved;
+    }
+
+    private static boolean leavesChanged(List<Leave> a, List<Leave> b) {
+        if (a.size() != b.size()) return true;
+        for (int i = 0; i < a.size(); i++) {
+            Leave x = a.get(i);
+            Leave y = b.get(i);
+            if (!Objects.equals(x.from, y.from)
+                    || !Objects.equals(x.to, y.to)
+                    || !Objects.equals(x.name, y.name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static Ticket findPendingNap(Alarm alarm, TicketBook book, Instant now) {
+        if (alarm == null || book == null || book.pending == null) return null;
+        Ticket earliest = null;
+        for (Ticket t : book.pending.values()) {
+            if (t.nap && alarm.id.equals(t.alarm) && t.due > now.toEpochMilli()) {
+                if (earliest == null || t.due < earliest.due) {
+                    earliest = t;
+                }
+            }
+        }
+        return earliest;
+    }
+
+    public static boolean canUndoSkip(Alarm alarm, TicketBook book, Instant now, ZoneId zone) {
+        alarm.normalize();
+        if (!alarm.enabled) return false;
+        if (book != null && book.skippedNaps != null) {
+            Ticket nap = book.skippedNaps.get(alarm.id);
+            if (nap != null && nap.due > now.toEpochMilli()) {
+                return true;
+            }
+        }
+        if (alarm.undoDate != null && !alarm.undoDate.isEmpty()) {
+            try {
+                LocalDate d = LocalDate.parse(alarm.undoDate);
+                ZonedDateTime trig = triggerTime(d, alarm.hour, alarm.minute, zone);
+                return trig.toInstant().isAfter(now);
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Skips the next upcoming occurrence (either a pending snooze nap or the next regular day).
+     */
+    public static boolean skipNext(Alarm alarm, State state, TicketBook book, Instant now, ZoneId zone) {
+        alarm.normalize();
+        if (!alarm.enabled) return false;
+
+        Ticket pendingNap = findPendingNap(alarm, book, now);
+        NextOccurrence nextReg = nextOccurrence(alarm, state, now, zone);
+
+        boolean napFirst = pendingNap != null
+                && (nextReg == null || pendingNap.due <= nextReg.trigger.toInstant().toEpochMilli());
+
+        if (napFirst && book != null) {
+            book.pending.remove(pendingNap.key);
+            pendingNap.registered = false;
+            book.skippedNaps.put(alarm.id, pendingNap);
+            return true;
+        }
+
+        if (nextReg != null) {
+            String dk = nextReg.date.toString();
+            alarm.undoDate = dk;
+            alarm.undoChoice = alarm.overrides.get(dk);
+            alarm.overrides.put(dk, Boolean.FALSE);
+            alarm.scheduleVersion++;
+            return true;
+        }
+        return false;
+    }
+
+    public static boolean undoSkip(Alarm alarm, TicketBook book, Instant now, ZoneId zone) {
+        alarm.normalize();
+        if (book != null && book.skippedNaps != null) {
+            Ticket nap = book.skippedNaps.remove(alarm.id);
+            if (nap != null && nap.due > now.toEpochMilli()) {
+                nap.registered = false;
+                book.pending.put(nap.key, nap);
+                return true;
+            }
+        }
+        if (alarm.undoDate != null && !alarm.undoDate.isEmpty()) {
+            String dk = alarm.undoDate;
+            Boolean prev = alarm.undoChoice;
+            alarm.undoDate = null;
+            alarm.undoChoice = null;
+            if (prev == null) {
+                alarm.overrides.remove(dk);
+            } else {
+                alarm.overrides.put(dk, prev);
+            }
+            alarm.scheduleVersion++;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Builds the sanitized Direct Boot plan (format 2) stored in device-protected storage.
+     * Strips private URLs, calendar identities, source titles, and leave names;
+     * maps source day lists to single-element [""] (holiday) or ["补班"] (makeup; holiday wins if mixed).
+     */
+    public static State buildBootPlan(State full, Instant now, ZoneId zone) {
+        full.normalize();
+        State plan = new State();
+        LocalDate minDate = now.atZone(zone).toLocalDate().minusDays(2);
+        String minKey = minDate.toString();
+
+        Set<String> neededSources = new LinkedHashSet<>();
+        boolean needShared = false;
+
+        for (Alarm a : full.alarms) {
+            if (!a.enabled) continue;
+            Alarm copy = a.copy();
+            // Strip private leave names
+            List<Leave> strippedLeaves = new ArrayList<>();
+            for (Leave l : copy.leaves) {
+                if (l.to != null && l.to.compareTo(minKey) >= 0) {
+                    strippedLeaves.add(new Leave(l.id, l.from, l.to, ""));
+                }
+            }
+            copy.leaves = strippedLeaves;
+            plan.alarms.add(copy);
+
+            for (String srcId : copy.sources) {
+                if (Source.SHARED_ID.equals(srcId)) {
+                    needShared = true;
+                } else {
+                    neededSources.add(srcId);
+                }
+            }
+        }
+
+        if (needShared) {
+            for (Leave l : full.shared) {
+                if (l.to != null && l.to.compareTo(minKey) >= 0) {
+                    plan.shared.add(new Leave(l.id, l.from, l.to, ""));
+                }
+            }
+        }
+
+        for (String srcId : neededSources) {
+            Source orig = full.sources.get(srcId);
+            if (orig == null) continue;
+            Source s = new Source();
+            s.id = orig.id;
+            s.kind = orig.kind;
+            s.title = "";
+            s.location = "";
+            s.identity = "";
+            s.from = orig.from;
+            s.to = orig.to;
+            s.years = new TreeSet<>(orig.years);
+            s.readTimedWorkdays = orig.readTimedWorkdays;
+            for (Map.Entry<String, List<String>> e : orig.days.entrySet()) {
+                if (e.getKey().compareTo(minKey) < 0) continue;
+                List<String> titles = e.getValue();
+                if (titles == null || titles.isEmpty()) continue;
+                if (Source.HK_ID.equals(srcId) || WorkdayMatcher.hasHoliday(titles)) {
+                    s.days.put(e.getKey(), Collections.singletonList(""));
+                } else if (WorkdayMatcher.hasMakeup(titles)) {
+                    s.days.put(e.getKey(), Collections.singletonList("补班"));
+                }
+            }
+            plan.sources.put(srcId, s);
+        }
+
+        return plan;
+    }
+}

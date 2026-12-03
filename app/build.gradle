@@ -1,0 +1,90 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'hk.daymark.clock'
+    compileSdk 35
+    buildToolsVersion "35.0.0"
+
+    defaultConfig {
+        applicationId "hk.daymark.clock"
+        minSdk 26
+        targetSdk 34
+        versionCode 15
+        versionName "1.0.14"
+    }
+
+    flavorDimensions "channel"
+    productFlavors {
+        direct {
+            dimension "channel"
+            buildConfigField "boolean", "ENABLE_IN_APP_UPDATE", "true"
+            buildConfigField "String", "UPDATE_MANIFEST_URL", "\"https://daymark.zhaoy.uk/latest.json\""
+        }
+        play {
+            dimension "channel"
+            buildConfigField "boolean", "ENABLE_IN_APP_UPDATE", "false"
+            buildConfigField "String", "UPDATE_MANIFEST_URL", "\"\""
+        }
+    }
+
+    def keystoreProps = new Properties()
+    def keystorePropsFile = rootProject.file("keystore.properties")
+    if (keystorePropsFile.exists()) {
+        keystorePropsFile.withInputStream { keystoreProps.load(it) }
+    }
+    def ksPath = System.getenv("DAYMARK_KEYSTORE_PATH") ?: keystoreProps.getProperty("storeFile")
+    def ksStorePass = System.getenv("DAYMARK_STORE_PASSWORD") ?: keystoreProps.getProperty("storePassword")
+    def ksAlias = System.getenv("DAYMARK_KEY_ALIAS") ?: keystoreProps.getProperty("keyAlias")
+    def ksKeyPass = System.getenv("DAYMARK_KEY_PASSWORD") ?: keystoreProps.getProperty("keyPassword")
+    def ksFile = ksPath ? (new File(ksPath).isAbsolute() ? new File(ksPath) : rootProject.file(ksPath)) : null
+    def hasReleaseSigning = ksFile != null && ksFile.exists() && ksStorePass && ksAlias && ksKeyPass
+
+    signingConfigs {
+        release {
+            if (hasReleaseSigning) {
+                storeFile ksFile
+                storePassword ksStorePass
+                keyAlias ksAlias
+                keyPassword ksKeyPass
+                enableV1Signing true
+                enableV2Signing true
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+}
+
+dependencies {
+    implementation 'androidx.recyclerview:recyclerview:1.4.0'
+    directImplementation 'androidx.core:core:1.13.0'
+    implementation 'com.google.code.gson:gson:2.11.0'
+    implementation 'org.dmfs:lib-recur:0.17.1'
+    testImplementation 'junit:junit:4.13.2'
+}

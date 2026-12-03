@@ -1,0 +1,490 @@
+package hk.daymark.clock.system;
+
+import android.app.AlarmManager;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.SystemClock;
+import android.provider.Settings;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import hk.daymark.clock.AlarmReceiver;
+import hk.daymark.clock.MainActivity;
+import hk.daymark.clock.R;
+import hk.daymark.clock.data.Store;
+import hk.daymark.clock.logic.DateRules;
+import hk.daymark.clock.model.Alarm;
+import hk.daymark.clock.model.DayEval;
+import hk.daymark.clock.model.State;
+import hk.daymark.clock.model.Ticket;
+import hk.daymark.clock.model.TicketBook;
+
+public final class AlarmScheduler {
+    public static final String CHANNEL_ID = "alarm-ring";
+    public static final long LATE_WINDOW_MS = 10 * 60_000L; // 10 minutes
+    public static final long AUTO_STOP_MS = 10 * 60_000L;   // 10 minutes
+    public static final long EARLY_TOLERANCE_MS = 5_000L;
+
+    public static final String ACTION_FIRE = "hk.daymark.clock.ACTION_FIRE";
+    public static final String ACTION_STOP = "hk.daymark.clock.ACTION_STOP";
+    public static final String ACTION_SNOOZE = "hk.daymark.clock.ACTION_SNOOZE";
+    public static final String ACTION_ACTIVE_CHANGED = "hk.daymark.clock.ACTION_ACTIVE_CHANGED";
+
+    public static final String EXTRA_KEY = "key";
+    public static final String EXTRA_TOKEN = "token";
+
+    private static final Object LOCK = new Object();
+
+    private AlarmScheduler() {
+    }
+
+    public static void ensureNotificationChannel(Context ctx) {
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        NotificationChannel ch = new NotificationChannel(
+                CHANNEL_ID,
+                ctx.getString(R.string.ring_channel),
+                NotificationManager.IMPORTANCE_HIGH
+        );
+        ch.setSound(null, null);
+        ch.enableVibration(false);
+        ch.setLockscreenVisibility(android.app.Notification.VISIBILITY_PUBLIC);
+        ch.setBypassDnd(true);
+        nm.createNotificationChannel(ch);
+    }
+
+    public static boolean canScheduleExact(Context ctx) {
+        if (Build.VERSION.SDK_INT < 31) return true;
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        return am != null && am.canScheduleExactAlarms();
+    }
+
+    public static boolean areNotificationsEnabled(Context ctx) {
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return false;
+        if (!nm.areNotificationsEnabled()) return false;
+        if (Build.VERSION.SDK_INT >= 33) {
+            return ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                    == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    public enum LockDisplayStatus {
+        READY,
+        NOTIFICATIONS_OFF,
+        CHANNEL_OFF,
+        IMPORTANCE_LOW,
+        FULLSCREEN_DENIED,
+        INSTALL_PERMISSION_MISSING,
+        DND_TOTAL_SILENCE
+    }
+
+    public static LockDisplayStatus checkLockDisplay(Context ctx) {
+        ensureNotificationChannel(ctx);
+        if (!areNotificationsEnabled(ctx)) {
+            return LockDisplayStatus.NOTIFICATIONS_OFF;
+        }
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return LockDisplayStatus.NOTIFICATIONS_OFF;
+
+        NotificationChannel ch = nm.getNotificationChannel(CHANNEL_ID);
+        if (ch != null) {
+            if (ch.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                return LockDisplayStatus.CHANNEL_OFF;
+            }
+            if (ch.getImportance() < NotificationManager.IMPORTANCE_HIGH) {
+                return LockDisplayStatus.IMPORTANCE_LOW;
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= 34) {
+            if (!nm.canUseFullScreenIntent()) {
+                return LockDisplayStatus.FULLSCREEN_DENIED;
+            }
+        } else if (Build.VERSION.SDK_INT >= 29) {
+            if (ctx.checkSelfPermission(android.Manifest.permission.USE_FULL_SCREEN_INTENT)
+                    != PackageManager.PERMISSION_GRANTED) {
+                return LockDisplayStatus.INSTALL_PERMISSION_MISSING;
+            }
+        }
+
+        try {
+            int filter = nm.getCurrentInterruptionFilter();
+            if (filter == NotificationManager.INTERRUPTION_FILTER_NONE) {
+                return LockDisplayStatus.DND_TOTAL_SILENCE;
+            }
+        } catch (Exception ignored) {
+        }
+
+        return LockDisplayStatus.READY;
+    }
+
+    public static void reconcile(Context ctx, boolean forceReregister) {
+        reconcile(ctx, forceReregister, false, false);
+    }
+
+    public static void reconcileOnBoot(Context ctx) {
+        reconcile(ctx, true, true, false);
+    }
+
+    public static void reconcileOnTimeChange(Context ctx) {
+        reconcile(ctx, true, false, true);
+    }
+
+    private static void reconcile(Context ctx, boolean forceReregister, boolean isBoot, boolean isTimeChange) {
+        synchronized (LOCK) {
+            long nowWall = System.currentTimeMillis();
+            long nowElapsed = SystemClock.elapsedRealtime();
+            Instant nowInstant = Instant.ofEpochMilli(nowWall);
+            ZoneId zone = ZoneId.systemDefault();
+
+            State state = Store.loadState(ctx);
+            TicketBook book = Store.loadTicketBook(ctx);
+            boolean stateChanged = false;
+            boolean bookChanged = false;
+
+            // 1. On boot, clear interrupted active alarms from previous boot session
+            if (isBoot && !book.active.isEmpty()) {
+                book.active.clear();
+                bookChanged = true;
+            }
+
+            // 2. Clean invalid/expired active tickets
+            Iterator<Map.Entry<String, Ticket>> actIt = book.active.entrySet().iterator();
+            while (actIt.hasNext()) {
+                Ticket t = actIt.next().getValue();
+                Alarm a = state.findAlarm(t.alarm);
+                boolean invalid = (a == null || !a.enabled || a.scheduleVersion != t.scheduleVersion);
+                boolean expired = (t.started > 0 && nowWall - t.started >= AUTO_STOP_MS);
+                if (invalid || expired) {
+                    actIt.remove();
+                    bookChanged = true;
+                }
+            }
+
+            // 3. Clean expired or invalidated skipped naps
+            Iterator<Map.Entry<String, Ticket>> skipIt = book.skippedNaps.entrySet().iterator();
+            while (skipIt.hasNext()) {
+                Ticket t = skipIt.next().getValue();
+                Alarm a = state.findAlarm(t.alarm);
+                if (a == null || !a.enabled || a.scheduleVersion != t.scheduleVersion || t.due <= nowWall) {
+                    skipIt.remove();
+                    bookChanged = true;
+                }
+            }
+
+            // 4. Inspect existing pending tickets for overdue / missed / clock-jump / invalidation
+            List<String> keysToRemove = new ArrayList<>();
+            Map<String, Ticket> keptNaps = new LinkedHashMap<>();
+            Map<String, Ticket> keptOverdueRegular = new LinkedHashMap<>();
+
+            for (Map.Entry<String, Ticket> e : book.pending.entrySet()) {
+                Ticket t = e.getValue();
+                Alarm a = state.findAlarm(t.alarm);
+                if (a == null || !a.enabled || a.scheduleVersion != t.scheduleVersion) {
+                    keysToRemove.add(e.getKey());
+                    continue;
+                }
+
+                LocalDate bizDate;
+                try {
+                    bizDate = LocalDate.parse(t.date);
+                } catch (Exception ex) {
+                    keysToRemove.add(e.getKey());
+                    continue;
+                }
+                DayEval dayEval = DateRules.evaluateDay(a, state, bizDate);
+                if (!dayEval.ringsByRule) {
+                    keysToRemove.add(e.getKey());
+                    continue;
+                }
+
+                if (t.due <= nowWall) {
+                    boolean jumpedForward = isTimeChange && t.dueElapsed > 0 && nowElapsed < t.dueElapsed;
+                    boolean tooLate = (nowWall - t.due >= LATE_WINDOW_MS);
+                    boolean staleReboot = isBoot;
+
+                    if (staleReboot || jumpedForward || tooLate) {
+                        if (!t.nap && !DateRules.isConsumed(a, t.date)) {
+                            a.history.put(t.date, "missed");
+                            a.rearmedDates.remove(t.date);
+                            stateChanged = true;
+                            if (!Store.isUserUnlocked(ctx)) {
+                                Store.recordReceipt(ctx, a.id, t.date, "missed", a.scheduleVersion);
+                            }
+                        }
+                        keysToRemove.add(e.getKey());
+                    } else {
+                        // Still within 10-minute late window during same boot session; keep for delayed delivery
+                        if (t.nap) {
+                            keptNaps.put(e.getKey(), t);
+                        } else if (!DateRules.isConsumed(a, t.date)) {
+                            keptOverdueRegular.put(e.getKey(), t);
+                        } else {
+                            keysToRemove.add(e.getKey());
+                        }
+                    }
+                } else {
+                    if (t.nap) {
+                        keptNaps.put(e.getKey(), t);
+                    }
+                }
+            }
+
+            // 5. Mark expired one-time alarms whose date passed without firing (skipped or missed)
+            for (Alarm a : state.alarms) {
+                a.normalize();
+                if (!a.enabled || !a.isOnce() || a.date == null || a.date.isEmpty()) continue;
+                if (DateRules.isConsumed(a, a.date)) continue;
+                try {
+                    LocalDate d = LocalDate.parse(a.date);
+                    long trigMs = DateRules.triggerTime(d, a.hour, a.minute, zone).toInstant().toEpochMilli();
+                    if (trigMs <= nowWall) {
+                        DayEval eval = DateRules.evaluateDay(a, state, d);
+                        if (!eval.ringsByRule) {
+                            a.history.put(a.date, "skipped");
+                            a.rearmedDates.remove(a.date);
+                            if (DateRules.nextOccurrence(a, state, nowInstant, zone) == null) {
+                                a.enabled = false;
+                            }
+                            stateChanged = true;
+                        } else if (isBoot || (nowWall - trigMs >= LATE_WINDOW_MS)) {
+                            // Only mark missed if not active and not in keptOverdueRegular
+                            String regKey = Ticket.regularKey(a.id);
+                            if (!keptOverdueRegular.containsKey(regKey) && !hasActiveForAlarm(book, a.id, a.date)) {
+                                a.history.put(a.date, "missed");
+                                a.rearmedDates.remove(a.date);
+                                if (DateRules.nextOccurrence(a, state, nowInstant, zone) == null) {
+                                    a.enabled = false;
+                                }
+                                stateChanged = true;
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+
+            if (stateChanged && Store.isUserUnlocked(ctx)) {
+                Store.saveState(ctx, state);
+            }
+
+            // 6. Build desired pending tickets map
+            Map<String, Ticket> desired = new LinkedHashMap<>();
+            desired.putAll(keptNaps);
+
+            for (Alarm a : state.alarms) {
+                if (!a.enabled) continue;
+                String regKey = Ticket.regularKey(a.id);
+
+                // If we have a valid delayed regular ticket still inside the 10-min window, keep it!
+                if (keptOverdueRegular.containsKey(regKey)) {
+                    Ticket ov = keptOverdueRegular.get(regKey);
+                    desired.put(regKey, ov);
+                    continue;
+                }
+
+                DateRules.NextOccurrence next = DateRules.nextOccurrence(a, state, nowInstant, zone);
+                if (next == null) continue;
+
+                long dueMs = next.trigger.toInstant().toEpochMilli();
+                String dateStr = next.date.toString();
+                String token = Ticket.regularToken(regKey, dateStr, dueMs, a.scheduleVersion);
+
+                Ticket existing = book.pending.get(regKey);
+                if (existing != null
+                        && token.equals(existing.token)
+                        && existing.due == dueMs) {
+                    // Refresh metadata (label/tone/volume/delay/vibrate) without resetting registered status!
+                    existing.label = a.label;
+                    existing.tone = a.tone;
+                    existing.volume = a.volume;
+                    existing.delay = a.snooze;
+                    existing.vibrating = a.vibrate;
+                    desired.put(regKey, existing);
+                } else {
+                    Ticket t = new Ticket();
+                    t.alarm = a.id;
+                    t.date = dateStr;
+                    t.label = a.label;
+                    t.tone = a.tone;
+                    t.key = regKey;
+                    t.token = token;
+                    t.due = dueMs;
+                    t.started = 0L;
+                    t.volume = a.volume;
+                    t.delay = a.snooze;
+                    t.vibrating = a.vibrate;
+                    t.nap = false;
+                    t.scheduleVersion = a.scheduleVersion;
+                    t.registered = false;
+                    t.dueElapsed = nowElapsed + Math.max(0L, dueMs - nowWall);
+                    desired.put(regKey, t);
+                }
+            }
+
+            // 7. Cancel removed or replaced registrations in AlarmManager
+            for (Map.Entry<String, Ticket> oldEntry : book.pending.entrySet()) {
+                String k = oldEntry.getKey();
+                Ticket oldT = oldEntry.getValue();
+                Ticket newT = desired.get(k);
+                if (newT == null || !oldT.token.equals(newT.token)) {
+                    cancelAlarm(ctx, k);
+                    bookChanged = true;
+                }
+            }
+
+            // Replace pending map with desired and persist BEFORE registering with AlarmManager
+            book.pending = desired;
+            Store.saveTicketBook(ctx, book);
+
+            // 8. Register tickets that need registration (preserving existing registered tickets unless forced)
+            boolean exactAllowed = canScheduleExact(ctx);
+            boolean regChanged = false;
+            for (Ticket t : book.pending.values()) {
+                if (t.due <= nowWall) {
+                    // Delayed ticket waiting for imminent system delivery; don't overwrite unless forced and unregistered
+                    if (!t.registered && exactAllowed) {
+                        if (registerAlarm(ctx, t, nowWall, nowElapsed)) {
+                            t.registered = true;
+                            regChanged = true;
+                        }
+                    }
+                    continue;
+                }
+                if (!exactAllowed) {
+                    if (t.registered) {
+                        cancelAlarm(ctx, t.key);
+                        t.registered = false;
+                        regChanged = true;
+                    }
+                    continue;
+                }
+                boolean needsRegister = forceReregister || !t.registered;
+                if (needsRegister) {
+                    if (registerAlarm(ctx, t, nowWall, nowElapsed)) {
+                        t.registered = true;
+                        regChanged = true;
+                    } else {
+                        t.registered = false;
+                        regChanged = true;
+                    }
+                }
+            }
+
+            if (regChanged || bookChanged) {
+                Store.saveTicketBook(ctx, book);
+            }
+        }
+    }
+
+    public static void scheduleNap(Context ctx, Ticket sourceTicket) {
+        synchronized (LOCK) {
+            long nowWall = System.currentTimeMillis();
+            long nowElapsed = SystemClock.elapsedRealtime();
+            int delayMin = sourceTicket.delay > 0 ? sourceTicket.delay : 5;
+            long dueMs = nowWall + delayMin * 60_000L;
+
+            Ticket nap = new Ticket();
+            nap.alarm = sourceTicket.alarm;
+            nap.date = sourceTicket.date;
+            nap.label = sourceTicket.label;
+            nap.tone = sourceTicket.tone;
+            nap.key = Ticket.napKey(sourceTicket.alarm, sourceTicket.date);
+            nap.token = Ticket.napToken(nap.key, dueMs, sourceTicket.scheduleVersion);
+            nap.due = dueMs;
+            nap.started = 0L;
+            nap.volume = sourceTicket.volume;
+            nap.delay = delayMin;
+            nap.vibrating = sourceTicket.vibrating;
+            nap.nap = true;
+            nap.scheduleVersion = sourceTicket.scheduleVersion;
+            nap.registered = false;
+            nap.dueElapsed = nowElapsed + delayMin * 60_000L;
+
+            TicketBook book = Store.loadTicketBook(ctx);
+            book.skippedNaps.remove(sourceTicket.alarm);
+            book.pending.put(nap.key, nap);
+            Store.saveTicketBook(ctx, book);
+
+            if (canScheduleExact(ctx) && registerAlarm(ctx, nap, nowWall, nowElapsed)) {
+                nap.registered = true;
+                Store.saveTicketBook(ctx, book);
+            }
+        }
+    }
+
+    private static boolean hasActiveForAlarm(TicketBook book, String alarmId, String day) {
+        for (Ticket t : book.active.values()) {
+            if (alarmId.equals(t.alarm) && day.equals(t.date)) return true;
+        }
+        return false;
+    }
+
+    public static boolean registerAlarm(Context ctx, Ticket ticket, long nowWall, long nowElapsed) {
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return false;
+        try {
+            ticket.dueElapsed = nowElapsed + Math.max(0L, ticket.due - nowWall);
+            PendingIntent firePi = buildFirePendingIntent(ctx, ticket.key, ticket.token);
+            PendingIntent showPi = buildShowPendingIntent(ctx, ticket.key);
+            AlarmManager.AlarmClockInfo info = new AlarmManager.AlarmClockInfo(ticket.due, showPi);
+            am.setAlarmClock(info, firePi);
+            return true;
+        } catch (SecurityException se) {
+            return false;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static void cancelAlarm(Context ctx, String key) {
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        PendingIntent pi = buildFirePendingIntent(ctx, key, "");
+        am.cancel(pi);
+        pi.cancel();
+    }
+
+    private static PendingIntent buildFirePendingIntent(Context ctx, String key, String token) {
+        Intent intent = new Intent(ctx, AlarmReceiver.class);
+        intent.setAction(ACTION_FIRE);
+        intent.putExtra(EXTRA_KEY, key);
+        intent.putExtra(EXTRA_TOKEN, token);
+        intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+        return PendingIntent.getBroadcast(
+                ctx,
+                requestCodeFor(key),
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
+    private static PendingIntent buildShowPendingIntent(Context ctx, String key) {
+        Intent intent = new Intent(ctx, MainActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        return PendingIntent.getActivity(
+                ctx,
+                requestCodeFor("show:" + key),
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
+    public static int requestCodeFor(String key) {
+        return (key != null ? key.hashCode() : 0) & 0x7FFFFFFF;
+    }
+}

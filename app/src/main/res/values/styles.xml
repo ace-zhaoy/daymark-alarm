@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#176B60</item>
+        <item name="android:colorPrimary">#195D49</item>
+        <item name="android:colorPrimaryDark">#173F35</item>
+        <item name="android:windowBackground">#F6F7F2</item>
+        <item name="android:statusBarColor">#F7F7F1</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">#F7F7F1</item>
+    </style>
+
+    <style name="RingTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#E0EDDD</item>
+        <item name="android:windowBackground">#173F35</item>
+        <item name="android:statusBarColor">#173F35</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:navigationBarColor">#173F35</item>
+    </style>
+</resources>
