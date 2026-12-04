@@ -318,4 +318,11 @@
     <string name="update_perm_title">需要安裝權限</string>
     <string name="update_perm_hint">請在系統設定中允許「朝歷」安裝應用程式更新包，完成後返回將自動繼續安裝。</string>
     <string name="update_perm_go">前往授權</string>
+    <string name="debug_log_title">調試日誌</string>
+    <string name="debug_log_copy">複製</string>
+    <string name="debug_log_copied">已複製調試日誌</string>
+    <string name="debug_log_clear">清空</string>
+    <string name="debug_log_cleared">已清空調試日誌</string>
+    <string name="debug_log_refresh">重新整理</string>
+    <string name="debug_log_empty">暫無調度日誌</string>
 </resources>

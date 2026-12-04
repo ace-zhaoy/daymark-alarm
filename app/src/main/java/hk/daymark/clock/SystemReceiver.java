@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 
 import hk.daymark.clock.data.Store;
+import hk.daymark.clock.system.AlarmLog;
 import hk.daymark.clock.system.AlarmScheduler;
 
 public class SystemReceiver extends BroadcastReceiver {
@@ -12,6 +13,7 @@ public class SystemReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         if (intent == null || intent.getAction() == null) return;
         String action = intent.getAction();
+        AlarmLog.d(context, "SYS_RX", "action=" + action);
 
         switch (action) {
             case Intent.ACTION_LOCKED_BOOT_COMPLETED:

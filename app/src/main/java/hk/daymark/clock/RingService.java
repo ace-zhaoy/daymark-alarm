@@ -32,6 +32,7 @@ import hk.daymark.clock.data.Prefs;
 import hk.daymark.clock.data.Store;
 import hk.daymark.clock.model.Ticket;
 import hk.daymark.clock.model.TicketBook;
+import hk.daymark.clock.system.AlarmLog;
 import hk.daymark.clock.system.AlarmScheduler;
 import hk.daymark.clock.system.ToneHelper;
 
@@ -80,6 +81,7 @@ public class RingService extends Service {
                 }
             }
             if (!expired.isEmpty()) {
+                AlarmLog.d(ctx, "RING_TIMEOUT", "count=" + expired.size());
                 for (String tok : expired) {
                     book.active.remove(tok);
                 }
@@ -118,6 +120,14 @@ public class RingService extends Service {
             }
         }
 
+        TicketBook curBook = Store.loadTicketBook(this);
+        KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        AlarmLog.d(this, "RING_SVC", "action=" + (intent != null ? intent.getAction() : "null")
+                + " active=" + curBook.active.size()
+                + " interactive=" + (pm != null && pm.isInteractive())
+                + " locked=" + (km != null && km.isKeyguardLocked()));
+
         syncPlaybackAndNotifications();
         maybeLaunchRingActivity();
         notifyActiveChanged(this);
@@ -127,6 +137,7 @@ public class RingService extends Service {
     public static void stopTicket(Context ctx, String token) {
         removeActiveTicket(ctx, token, false);
         TicketBook book = Store.loadTicketBook(ctx);
+        AlarmLog.d(ctx, "RING_STOP", "tok=" + AlarmLog.shortId(token) + " remaining=" + book.active.size());
         if (book.active.isEmpty()) {
             ctx.stopService(new Intent(ctx, RingService.class));
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -142,6 +153,7 @@ public class RingService extends Service {
     public static void snoozeTicket(Context ctx, String token) {
         removeActiveTicket(ctx, token, true);
         TicketBook book = Store.loadTicketBook(ctx);
+        AlarmLog.d(ctx, "RING_SNOOZE", "tok=" + AlarmLog.shortId(token) + " remaining=" + book.active.size());
         if (book.active.isEmpty()) {
             ctx.stopService(new Intent(ctx, RingService.class));
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -229,7 +241,13 @@ public class RingService extends Service {
 
     private void startAudioFor(Ticket ticket) {
         stopAudio();
+        boolean isDefaultTone = ticket.tone == null || ticket.tone.isEmpty();
         MediaPlayer mp = ToneHelper.createAlarmPlayer(this, ticket.tone, true);
+        AlarmLog.d(this, "RING_PLAY", "tok=" + AlarmLog.shortId(ticket.token)
+                + " vol=" + ticket.volume
+                + " crescendo=" + Prefs.isCrescendoEffective(this)
+                + " defaultTone=" + isDefaultTone
+                + " ok=" + (mp != null));
         if (mp == null) return;
         this.mediaPlayer = mp;
         this.playingToken = ticket.token;

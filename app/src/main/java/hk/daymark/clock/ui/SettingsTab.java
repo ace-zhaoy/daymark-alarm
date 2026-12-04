@@ -99,16 +99,33 @@ public final class SettingsTab {
 
         col.addView(Ui.sectionHeader(ctx, ctx.getString(R.string.about_section), null, null));
         LinearLayout aboutCard = Ui.cardGroup(ctx);
+        final int[] versionTaps = {0};
+        final long[] lastVersionTap = {0L};
+        View.OnClickListener versionTapListener = v -> {
+            long now = System.currentTimeMillis();
+            if (now - lastVersionTap[0] > 2500L) {
+                versionTaps[0] = 0;
+            }
+            lastVersionTap[0] = now;
+            versionTaps[0]++;
+            if (versionTaps[0] >= 5) {
+                versionTaps[0] = 0;
+                host.pushScreen(new DebugLogScreen(host));
+            }
+        };
         if (BuildConfig.ENABLE_IN_APP_UPDATE) {
             Ui.addCardRow(ctx, aboutCard, R.drawable.ui_info,
                     ctx.getString(R.string.check_update),
-                    ctx.getString(R.string.current_version, BuildConfig.VERSION_NAME),
-                    null, true, v -> AppUpdater.checkManually(host.activity()));
+                    null, null, true, v -> AppUpdater.checkManually(host.activity()));
+            TextView verVal = Ui.text(ctx, BuildConfig.VERSION_NAME, 13, Ui.MUTED, Ui.TF_REGULAR);
+            Ui.addCardRow(ctx, aboutCard, 0,
+                    ctx.getString(R.string.version_label),
+                    null, verVal, false, versionTapListener);
         } else {
             TextView verVal = Ui.text(ctx, BuildConfig.VERSION_NAME, 13, Ui.MUTED, Ui.TF_REGULAR);
             Ui.addCardRow(ctx, aboutCard, R.drawable.ui_info,
                     ctx.getString(R.string.version_label),
-                    null, verVal, false, null);
+                    null, verVal, false, versionTapListener);
         }
         col.addView(aboutCard);
 

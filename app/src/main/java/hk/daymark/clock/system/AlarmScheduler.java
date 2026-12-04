@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
 import android.provider.Settings;
@@ -225,6 +226,10 @@ public final class AlarmScheduler {
                             if (!Store.isUserUnlocked(ctx)) {
                                 Store.recordReceipt(ctx, a.id, t.date, "missed", a.scheduleVersion);
                             }
+                            AlarmLog.d(ctx, "MISSED", "key=" + t.key
+                                    + " due=" + AlarmLog.formatWall(t.due, zone)
+                                    + " delaySec=" + Math.max(0L, (nowWall - t.due) / 1000L)
+                                    + " reason=" + (staleReboot ? "boot" : (jumpedForward ? "jump" : "late")));
                         }
                         keysToRemove.add(e.getKey());
                     } else {
@@ -261,6 +266,9 @@ public final class AlarmScheduler {
                                 a.enabled = false;
                             }
                             stateChanged = true;
+                            AlarmLog.d(ctx, "SKIPPED", "alarm=" + AlarmLog.shortId(a.id)
+                                    + " due=" + AlarmLog.formatWall(trigMs, zone)
+                                    + " delaySec=" + Math.max(0L, (nowWall - trigMs) / 1000L));
                         } else if (isBoot || (nowWall - trigMs >= LATE_WINDOW_MS)) {
                             // Only mark missed if not active and not in keptOverdueRegular
                             String regKey = Ticket.regularKey(a.id);
@@ -271,6 +279,10 @@ public final class AlarmScheduler {
                                     a.enabled = false;
                                 }
                                 stateChanged = true;
+                                AlarmLog.d(ctx, "MISSED", "alarm=" + AlarmLog.shortId(a.id)
+                                        + " due=" + AlarmLog.formatWall(trigMs, zone)
+                                        + " delaySec=" + Math.max(0L, (nowWall - trigMs) / 1000L)
+                                        + " reason=" + (isBoot ? "boot" : "late"));
                             }
                         }
                     }
@@ -356,8 +368,8 @@ public final class AlarmScheduler {
             boolean regChanged = false;
             for (Ticket t : book.pending.values()) {
                 if (t.due <= nowWall) {
-                    // Delayed ticket waiting for imminent system delivery; don't overwrite unless forced and unregistered
-                    if (!t.registered && exactAllowed) {
+                    // Delayed ticket waiting for imminent system delivery; don't overwrite unless forced or unregistered
+                    if ((forceReregister || !t.registered) && exactAllowed) {
                         if (registerAlarm(ctx, t, nowWall, nowElapsed)) {
                             t.registered = true;
                             regChanged = true;
@@ -387,6 +399,16 @@ public final class AlarmScheduler {
 
             if (regChanged || bookChanged) {
                 Store.saveTicketBook(ctx, book);
+            }
+            if (forceReregister || isBoot || isTimeChange || stateChanged || bookChanged || regChanged) {
+                AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+                AlarmLog.d(ctx, "RECONCILE", "force=" + forceReregister
+                        + " boot=" + isBoot
+                        + " timeChg=" + isTimeChange
+                        + " exact=" + exactAllowed
+                        + " pending=" + book.pending.size()
+                        + " active=" + book.active.size()
+                        + " sysNext=" + nextSystemAlarmSummary(am));
             }
         }
     }
@@ -420,10 +442,15 @@ public final class AlarmScheduler {
             book.pending.put(nap.key, nap);
             Store.saveTicketBook(ctx, book);
 
-            if (canScheduleExact(ctx) && registerAlarm(ctx, nap, nowWall, nowElapsed)) {
+            boolean ok = canScheduleExact(ctx) && registerAlarm(ctx, nap, nowWall, nowElapsed);
+            if (ok) {
                 nap.registered = true;
                 Store.saveTicketBook(ctx, book);
             }
+            AlarmLog.d(ctx, "NAP", "key=" + nap.key
+                    + " due=" + AlarmLog.formatWall(dueMs)
+                    + " delayMin=" + delayMin
+                    + " ok=" + ok);
         }
     }
 
@@ -436,17 +463,31 @@ public final class AlarmScheduler {
 
     public static boolean registerAlarm(Context ctx, Ticket ticket, long nowWall, long nowElapsed) {
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
-        if (am == null) return false;
+        if (am == null) {
+            AlarmLog.d(ctx, "REGISTER", "key=" + ticket.key + " due=" + AlarmLog.formatWall(ticket.due) + " ok=false err=am-null");
+            return false;
+        }
         try {
             ticket.dueElapsed = nowElapsed + Math.max(0L, ticket.due - nowWall);
             PendingIntent firePi = buildFirePendingIntent(ctx, ticket.key, ticket.token);
             PendingIntent showPi = buildShowPendingIntent(ctx, ticket.key);
             AlarmManager.AlarmClockInfo info = new AlarmManager.AlarmClockInfo(ticket.due, showPi);
             am.setAlarmClock(info, firePi);
+            AlarmLog.d(ctx, "REGISTER", "key=" + ticket.key
+                    + " due=" + AlarmLog.formatWall(ticket.due)
+                    + " ok=true sysNext=" + nextSystemAlarmSummary(am));
             return true;
         } catch (SecurityException se) {
+            AlarmLog.d(ctx, "REGISTER", "key=" + ticket.key
+                    + " due=" + AlarmLog.formatWall(ticket.due)
+                    + " ok=false err=SecurityException:" + se.getMessage()
+                    + " sysNext=" + nextSystemAlarmSummary(am));
             return false;
         } catch (Exception e) {
+            AlarmLog.d(ctx, "REGISTER", "key=" + ticket.key
+                    + " due=" + AlarmLog.formatWall(ticket.due)
+                    + " ok=false err=" + e.getClass().getSimpleName() + ":" + e.getMessage()
+                    + " sysNext=" + nextSystemAlarmSummary(am));
             return false;
         }
     }
@@ -457,11 +498,38 @@ public final class AlarmScheduler {
         PendingIntent pi = buildFirePendingIntent(ctx, key, "");
         am.cancel(pi);
         pi.cancel();
+
+        boolean legacyCancelled = false;
+        Intent legacyIntent = new Intent(ctx, AlarmReceiver.class);
+        legacyIntent.setAction(ACTION_FIRE);
+        PendingIntent legacyPi = PendingIntent.getBroadcast(
+                ctx,
+                requestCodeFor(key),
+                legacyIntent,
+                PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE
+        );
+        if (legacyPi != null) {
+            am.cancel(legacyPi);
+            legacyPi.cancel();
+            legacyCancelled = true;
+        }
+        AlarmLog.d(ctx, "CANCEL", "key=" + key + (legacyCancelled ? " legacy=true" : ""));
+    }
+
+    private static String nextSystemAlarmSummary(AlarmManager am) {
+        if (am == null) return "none";
+        try {
+            AlarmManager.AlarmClockInfo next = am.getNextAlarmClock();
+            return next != null ? AlarmLog.formatWall(next.getTriggerTime()) : "none";
+        } catch (Throwable t) {
+            return "err";
+        }
     }
 
     private static PendingIntent buildFirePendingIntent(Context ctx, String key, String token) {
         Intent intent = new Intent(ctx, AlarmReceiver.class);
         intent.setAction(ACTION_FIRE);
+        intent.setData(Uri.parse("daymark://alarm/" + Uri.encode(key != null ? key : "")));
         intent.putExtra(EXTRA_KEY, key);
         intent.putExtra(EXTRA_TOKEN, token);
         intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
@@ -475,6 +543,7 @@ public final class AlarmScheduler {
 
     private static PendingIntent buildShowPendingIntent(Context ctx, String key) {
         Intent intent = new Intent(ctx, MainActivity.class);
+        intent.setData(Uri.parse("daymark://show/" + Uri.encode(key != null ? key : "")));
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         return PendingIntent.getActivity(
                 ctx,
