@@ -37,6 +37,19 @@ public class State {
         return null;
     }
 
+    public boolean updateSharedLeave(String id, String from, String to, String name) {
+        if (id == null || shared == null) return false;
+        for (Leave leave : shared) {
+            if (leave != null && id.equals(leave.id)) {
+                leave.from = from;
+                leave.to = to;
+                leave.name = name;
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Returns alarms sorted stably by (hour, minute) ascending; ties keep creation order.
      */

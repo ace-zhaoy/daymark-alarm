@@ -570,7 +570,7 @@ public final class HolidaysTab {
                     d.getYear(), d.getMonthValue() - 1, d.getDayOfMonth()).show();
         }
 
-        private void saveLeave() {
+        void saveLeave() {
             Context ctx = host.activity();
             if (toDate.compareTo(fromDate) < 0) {
                 host.showToast(ctx.getString(R.string.invalid_range));
@@ -580,9 +580,11 @@ public final class HolidaysTab {
             if (saveToShared) {
                 State st = host.state();
                 if (existing != null) {
-                    existing.from = fromDate;
-                    existing.to = toDate;
-                    existing.name = trimmedReason;
+                    if (!st.updateSharedLeave(existing.id, fromDate, toDate, trimmedReason)) {
+                        host.showToast(ctx.getString(R.string.leave_gone));
+                        host.popScreen();
+                        return;
+                    }
                 } else {
                     st.shared.add(new Leave(null, fromDate, toDate, trimmedReason));
                 }

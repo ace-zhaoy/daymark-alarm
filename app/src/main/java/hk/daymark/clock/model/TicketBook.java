@@ -18,6 +18,38 @@ public class TicketBook {
         this.receipts = new ArrayList<>();
     }
 
+    public void activate(Ticket ticket, Alarm alarm, long nowWall) {
+        pending.remove(ticket.key);
+        ticket.started = nowWall;
+        ticket.label = alarm.label;
+        ticket.tone = alarm.tone;
+        ticket.volume = alarm.volume;
+        ticket.delay = alarm.snooze;
+        ticket.vibrating = alarm.vibrate;
+        active.put(ticket.token, ticket);
+        if (!ticket.nap) recordOutcome(alarm, ticket.date, "fired");
+    }
+
+    public void recordOutcome(Alarm alarm, String day, String status) {
+        alarm.history.put(day, status);
+        alarm.rearmedDates.remove(day);
+        receipts.add(new Receipt(alarm.id, day, status, alarm.scheduleVersion));
+    }
+
+    /** Apply the journal to either storage area. Only the credential store acknowledges it. */
+    public boolean applyReceipts(State state) {
+        boolean changed = false;
+        for (Receipt receipt : receipts) {
+            Alarm alarm = state.findAlarm(receipt.id);
+            if (alarm != null && alarm.scheduleVersion == receipt.scheduleVersion) {
+                alarm.history.put(receipt.day, receipt.status);
+                alarm.rearmedDates.remove(receipt.day);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     public void normalize() {
         if (pending == null) pending = new LinkedHashMap<>();
         if (active == null) active = new LinkedHashMap<>();

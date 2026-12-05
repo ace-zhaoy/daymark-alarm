@@ -45,6 +45,15 @@ public class Ticket {
         return key + "/" + due + "/" + scheduleVersion;
     }
 
+    /** Returns whether the persisted registration flag or monotonic deadline changed. */
+    public boolean recordRegistration(boolean success, long nowWall, long nowElapsed) {
+        long deadline = success ? nowElapsed + Math.max(0L, due - nowWall) : dueElapsed;
+        if (registered == success && dueElapsed == deadline) return false;
+        registered = success;
+        dueElapsed = deadline;
+        return true;
+    }
+
     public Ticket copy() {
         Ticket c = new Ticket();
         c.alarm = alarm;

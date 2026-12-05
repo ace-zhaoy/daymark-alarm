@@ -25,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 import hk.daymark.clock.BuildConfig;
 import hk.daymark.clock.R;
@@ -44,6 +45,7 @@ public final class AppUpdater {
     private static final long APK_MAX_BYTES = 64L * 1024L * 1024L;
     private static final int MAX_REDIRECTS = 4;
 
+    private static final Pattern SHA256_HEX = Pattern.compile("[0-9a-fA-F]{64}");
     private static final Gson GSON = new Gson();
     private static final AtomicBoolean COLD_START_CHECKED = new AtomicBoolean(false);
     private static final AtomicBoolean MANUAL_BUSY = new AtomicBoolean(false);
@@ -54,7 +56,8 @@ public final class AppUpdater {
     public static UpdateInfo parseManifest(String json) {
         if (json == null || json.trim().isEmpty()) return null;
         try {
-            return GSON.fromJson(json, UpdateInfo.class);
+            UpdateInfo info = GSON.fromJson(json, UpdateInfo.class);
+            return info != null && hasValidSha256(info.sha256) ? info : null;
         } catch (Exception e) {
             return null;
         }
@@ -68,7 +71,11 @@ public final class AppUpdater {
         if (info.apkUrl == null || !info.apkUrl.trim().toLowerCase(Locale.US).startsWith("https://")) {
             return false;
         }
-        return true;
+        return hasValidSha256(info.sha256);
+    }
+
+    private static boolean hasValidSha256(String digest) {
+        return digest != null && SHA256_HEX.matcher(digest.trim()).matches();
     }
 
     public static String sha256Hex(File file) throws IOException {
@@ -99,7 +106,7 @@ public final class AppUpdater {
 
     public static boolean verifySha256(File file, String expectedHex) throws IOException {
         if (file == null || !file.isFile()) return false;
-        if (expectedHex == null || expectedHex.trim().isEmpty()) return true;
+        if (!hasValidSha256(expectedHex)) return false;
         String actual = sha256Hex(file);
         return actual.equalsIgnoreCase(expectedHex.trim());
     }

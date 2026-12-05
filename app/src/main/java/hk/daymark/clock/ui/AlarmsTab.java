@@ -505,12 +505,13 @@ public final class AlarmsTab {
             undoBtn.setClickable(true);
             undoBtn.setFocusable(true);
             undoBtn.setOnClickListener(v -> {
-                Alarm live = host.state().findAlarm(alarmId);
-                TicketBook curBook = Store.loadTicketBook(ctx);
-                if (live != null && DateRules.undoSkip(live, curBook, Instant.now(), ZoneId.systemDefault())) {
+                synchronized (Store.class) {
+                    Alarm live = host.state().findAlarm(alarmId);
+                    TicketBook curBook = Store.loadTicketBook(ctx);
+                    if (live == null || !DateRules.undoSkip(live, curBook, Instant.now(), ZoneId.systemDefault())) return;
                     Store.saveTicketBook(ctx, curBook);
-                    host.saveAndReconcileKeepingAnchor(anchorTag);
                 }
+                host.saveAndReconcileKeepingAnchor(anchorTag);
             });
             bottom.addView(undoBtn);
         } else if (hasUpcoming) {
@@ -519,13 +520,14 @@ public final class AlarmsTab {
             skipBtn.setClickable(true);
             skipBtn.setFocusable(true);
             skipBtn.setOnClickListener(v -> {
-                State curState = host.state();
-                Alarm live = curState.findAlarm(alarmId);
-                TicketBook curBook = Store.loadTicketBook(ctx);
-                if (live != null && DateRules.skipNext(live, curState, curBook, Instant.now(), ZoneId.systemDefault())) {
+                synchronized (Store.class) {
+                    State curState = host.state();
+                    Alarm live = curState.findAlarm(alarmId);
+                    TicketBook curBook = Store.loadTicketBook(ctx);
+                    if (live == null || !DateRules.skipNext(live, curState, curBook, Instant.now(), ZoneId.systemDefault())) return;
                     Store.saveTicketBook(ctx, curBook);
-                    host.saveAndReconcileKeepingAnchor(anchorTag);
                 }
+                host.saveAndReconcileKeepingAnchor(anchorTag);
             });
             bottom.addView(skipBtn);
         }

@@ -24,7 +24,7 @@ public class AppUpdaterTest {
                 + "\"versionName\": \"1.0.15\","
                 + "\"minSdk\": 26,"
                 + "\"sizeBytes\": 471040,"
-                + "\"sha256\": \"abcd1234\","
+                + "\"sha256\": \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\","
                 + "\"apkUrl\": \"https://daymark.zhaoy.uk/releases/daymark-1.0.15-direct-release.apk\","
                 + "\"notes\": \"简体说明\","
                 + "\"notesHant\": \"繁體說明\""
@@ -60,6 +60,29 @@ public class AppUpdaterTest {
             assertTrue(AppUpdater.verifySha256(tmp, hex));
             assertTrue(AppUpdater.verifySha256(tmp, hex.toUpperCase()));
             assertFalse(AppUpdater.verifySha256(tmp, "0000000000000000000000000000000000000000000000000000000000000000"));
+        } finally {
+            tmp.delete();
+        }
+    }
+
+    @Test
+    public void rejectMissingOrMalformedDigestAtBothSteps() throws Exception {
+        assertNull(AppUpdater.parseManifest("{\"versionCode\":2}"));
+        assertNull(AppUpdater.parseManifest("{\"versionCode\":2,\"sha256\":\"abcd\"}"));
+        File tmp = File.createTempFile("daymark-checksum", ".apk");
+        try {
+            String hex = AppUpdater.sha256Hex(tmp);
+            UpdateInfo info = new UpdateInfo();
+            info.versionCode = 2;
+            info.versionName = "2.0";
+            info.apkUrl = "https://example.org/update.apk";
+            for (String invalid : new String[]{null, "", "  ", "abcd", hex.substring(1), "z" + hex.substring(1)}) {
+                info.sha256 = invalid;
+                assertFalse(AppUpdater.hasUpdate(info, 1, 33));
+                assertFalse(AppUpdater.verifySha256(tmp, invalid));
+            }
+            info.sha256 = hex.toUpperCase();
+            assertTrue(AppUpdater.hasUpdate(info, 1, 33));
         } finally {
             tmp.delete();
         }

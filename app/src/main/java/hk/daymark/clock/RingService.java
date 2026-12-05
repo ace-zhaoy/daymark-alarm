@@ -72,21 +72,24 @@ public class RingService extends Service {
         @Override
         public void run() {
             Context ctx = Prefs.wrapLocale(RingService.this);
-            long now = System.currentTimeMillis();
-            TicketBook book = Store.loadTicketBook(ctx);
-            List<String> expired = new ArrayList<>();
-            for (Ticket t : book.active.values()) {
-                if (t.started > 0 && now - t.started >= AlarmScheduler.AUTO_STOP_MS) {
-                    expired.add(t.token);
+            synchronized (Store.class) {
+                long now = System.currentTimeMillis();
+                TicketBook book = Store.loadTicketBook(ctx);
+                List<String> expired = new ArrayList<>();
+                for (Ticket t : book.active.values()) {
+                    if (t.started > 0 && now - t.started >= AlarmScheduler.AUTO_STOP_MS) {
+                        expired.add(t.token);
+                    }
                 }
-            }
-            if (!expired.isEmpty()) {
-                AlarmLog.d(ctx, "RING_TIMEOUT", "count=" + expired.size());
-                for (String tok : expired) {
-                    book.active.remove(tok);
+                if (!expired.isEmpty()) {
+                    AlarmLog.d(ctx, "RING_TIMEOUT", "count=" + expired.size());
+                    for (String tok : expired) {
+                        book.active.remove(tok);
+                    }
+                    Store.saveTicketBook(ctx, book);
+                    AlarmScheduler.reconcile(ctx, false);
+                    notifyActiveChanged(ctx);
                 }
-                Store.saveTicketBook(ctx, book);
-                notifyActiveChanged(ctx);
             }
             syncPlaybackAndNotifications();
         }
@@ -109,12 +112,12 @@ public class RingService extends Service {
             String action = intent.getAction();
             if (AlarmScheduler.ACTION_STOP.equals(action)) {
                 String token = intent.getStringExtra(AlarmScheduler.EXTRA_TOKEN);
-                removeActiveTicket(this, token, false);
+                AlarmScheduler.finishRinging(this, token, false);
                 syncPlaybackAndNotifications();
                 return START_NOT_STICKY;
             } else if (AlarmScheduler.ACTION_SNOOZE.equals(action)) {
                 String token = intent.getStringExtra(AlarmScheduler.EXTRA_TOKEN);
-                removeActiveTicket(this, token, true);
+                AlarmScheduler.finishRinging(this, token, true);
                 syncPlaybackAndNotifications();
                 return START_NOT_STICKY;
             }
@@ -135,7 +138,7 @@ public class RingService extends Service {
     }
 
     public static void stopTicket(Context ctx, String token) {
-        removeActiveTicket(ctx, token, false);
+        AlarmScheduler.finishRinging(ctx, token, false);
         TicketBook book = Store.loadTicketBook(ctx);
         AlarmLog.d(ctx, "RING_STOP", "tok=" + AlarmLog.shortId(token) + " remaining=" + book.active.size());
         if (book.active.isEmpty()) {
@@ -151,7 +154,7 @@ public class RingService extends Service {
     }
 
     public static void snoozeTicket(Context ctx, String token) {
-        removeActiveTicket(ctx, token, true);
+        AlarmScheduler.finishRinging(ctx, token, true);
         TicketBook book = Store.loadTicketBook(ctx);
         AlarmLog.d(ctx, "RING_SNOOZE", "tok=" + AlarmLog.shortId(token) + " remaining=" + book.active.size());
         if (book.active.isEmpty()) {
@@ -164,21 +167,6 @@ public class RingService extends Service {
             ctx.startForegroundService(svc);
         }
         notifyActiveChanged(ctx);
-    }
-
-    private static void removeActiveTicket(Context ctx, String token, boolean snooze) {
-        TicketBook book = Store.loadTicketBook(ctx);
-        Ticket target = null;
-        if (token != null && !token.isEmpty()) {
-            target = book.active.remove(token);
-        } else if (!book.active.isEmpty()) {
-            String firstKey = book.active.keySet().iterator().next();
-            target = book.active.remove(firstKey);
-        }
-        Store.saveTicketBook(ctx, book);
-        if (target != null && snooze) {
-            AlarmScheduler.scheduleNap(ctx, target);
-        }
     }
 
     public static void notifyActiveChanged(Context ctx) {

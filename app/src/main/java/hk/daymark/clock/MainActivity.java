@@ -24,6 +24,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.core.content.ContextCompat;
+
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -129,9 +131,9 @@ public class MainActivity extends Activity implements NavHost {
         }
 
         AlarmScheduler.ensureNotificationChannel(this);
-        state = Store.loadState(this);
         // Cold start forces re-registration in case OS force-stopped the app
         AlarmScheduler.reconcile(this, savedInstanceState == null);
+        state = Store.loadState(this);
         RefreshJob.scheduleAll(this);
 
         LinearLayout root = new LinearLayout(this);
@@ -163,11 +165,7 @@ public class MainActivity extends Activity implements NavHost {
         IntentFilter f = new IntentFilter();
         f.addAction(Intent.ACTION_TIME_TICK);
         f.addAction(AlarmScheduler.ACTION_ACTIVE_CHANGED);
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(uiTickReceiver, f, RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(uiTickReceiver, f);
-        }
+        ContextCompat.registerReceiver(this, uiTickReceiver, f, ContextCompat.RECEIVER_NOT_EXPORTED);
     }
 
     @Override

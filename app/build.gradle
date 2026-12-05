@@ -11,8 +11,8 @@ android {
         applicationId "hk.daymark.clock"
         minSdk 26
         targetSdk 34
-        versionCode 19
-        versionName "1.0.18"
+        versionCode 20
+        versionName "1.0.19"
     }
 
     flavorDimensions "channel"
@@ -83,7 +83,7 @@ android {
 
 dependencies {
     implementation 'androidx.recyclerview:recyclerview:1.4.0'
-    directImplementation 'androidx.core:core:1.13.0'
+    implementation 'androidx.core:core:1.13.0'
     implementation 'com.google.code.gson:gson:2.11.0'
     implementation 'org.dmfs:lib-recur:0.17.1'
     testImplementation 'junit:junit:4.13.2'

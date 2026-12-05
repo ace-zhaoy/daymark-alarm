@@ -271,6 +271,7 @@
     <string name="source_link">日历地址</string>
     <string name="source_name">来源</string>
     <string name="minute_gap">下次</string>
+    <string name="leave_gone">该休假已被移除。</string>
     <string name="source_gone">该清单已被移除。</string>
     <string name="unavailable">暂不可用</string>
     <string name="numbered_alarm_tone">系统闹铃 %1$s</string>

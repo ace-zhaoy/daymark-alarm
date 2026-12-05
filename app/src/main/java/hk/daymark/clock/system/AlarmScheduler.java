@@ -15,10 +15,8 @@ import android.provider.Settings;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
-import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 import hk.daymark.clock.AlarmReceiver;
@@ -45,8 +43,6 @@ public final class AlarmScheduler {
 
     public static final String EXTRA_KEY = "key";
     public static final String EXTRA_TOKEN = "token";
-
-    private static final Object LOCK = new Object();
 
     private AlarmScheduler() {
     }
@@ -146,260 +142,48 @@ public final class AlarmScheduler {
     }
 
     private static void reconcile(Context ctx, boolean forceReregister, boolean isBoot, boolean isTimeChange) {
-        synchronized (LOCK) {
+        synchronized (Store.class) {
             long nowWall = System.currentTimeMillis();
             long nowElapsed = SystemClock.elapsedRealtime();
-            Instant nowInstant = Instant.ofEpochMilli(nowWall);
             ZoneId zone = ZoneId.systemDefault();
-
-            State state = Store.loadState(ctx);
+            boolean unlocked = Store.isUserUnlocked(ctx);
+            State state = unlocked ? Store.loadCredentialState(ctx) : Store.loadBootPlan(ctx);
             TicketBook book = Store.loadTicketBook(ctx);
-            boolean stateChanged = false;
-            boolean bookChanged = false;
+            Map<String, Ticket> oldPending = book.pending;
+            int oldActive = book.active.size();
+            int oldSkipped = book.skippedNaps.size();
+            boolean stateChanged = prepareTickets(ctx, state, book, nowWall, nowElapsed, zone, isBoot, isTimeChange);
+            boolean bookChanged = oldActive != book.active.size() || oldSkipped != book.skippedNaps.size();
 
-            // 1. On boot, clear interrupted active alarms from previous boot session
-            if (isBoot && !book.active.isEmpty()) {
-                book.active.clear();
-                bookChanged = true;
+            // Persist receipts together with the tickets they consume, before arming the system.
+            if (!Store.saveTicketBook(ctx, book)) {
+                AlarmLog.d(ctx, "RECONCILE", "failed to persist tickets");
+                return;
             }
+            if (stateChanged) Store.saveReconciledState(ctx, state, book, unlocked);
 
-            // 2. Clean invalid/expired active tickets
-            Iterator<Map.Entry<String, Ticket>> actIt = book.active.entrySet().iterator();
-            while (actIt.hasNext()) {
-                Ticket t = actIt.next().getValue();
-                Alarm a = state.findAlarm(t.alarm);
-                boolean invalid = (a == null || !a.enabled || a.scheduleVersion != t.scheduleVersion);
-                boolean expired = (t.started > 0 && nowWall - t.started >= AUTO_STOP_MS);
-                if (invalid || expired) {
-                    actIt.remove();
+            for (Map.Entry<String, Ticket> entry : oldPending.entrySet()) {
+                Ticket replacement = book.pending.get(entry.getKey());
+                if (replacement == null || !entry.getValue().token.equals(replacement.token)) {
+                    cancelAlarm(ctx, entry.getKey());
                     bookChanged = true;
                 }
             }
 
-            // 3. Clean expired or invalidated skipped naps
-            Iterator<Map.Entry<String, Ticket>> skipIt = book.skippedNaps.entrySet().iterator();
-            while (skipIt.hasNext()) {
-                Ticket t = skipIt.next().getValue();
-                Alarm a = state.findAlarm(t.alarm);
-                if (a == null || !a.enabled || a.scheduleVersion != t.scheduleVersion || t.due <= nowWall) {
-                    skipIt.remove();
-                    bookChanged = true;
-                }
-            }
-
-            // 4. Inspect existing pending tickets for overdue / missed / clock-jump / invalidation
-            List<String> keysToRemove = new ArrayList<>();
-            Map<String, Ticket> keptNaps = new LinkedHashMap<>();
-            Map<String, Ticket> keptOverdueRegular = new LinkedHashMap<>();
-
-            for (Map.Entry<String, Ticket> e : book.pending.entrySet()) {
-                Ticket t = e.getValue();
-                Alarm a = state.findAlarm(t.alarm);
-                if (a == null || !a.enabled || a.scheduleVersion != t.scheduleVersion) {
-                    keysToRemove.add(e.getKey());
-                    continue;
-                }
-
-                LocalDate bizDate;
-                try {
-                    bizDate = LocalDate.parse(t.date);
-                } catch (Exception ex) {
-                    keysToRemove.add(e.getKey());
-                    continue;
-                }
-                DayEval dayEval = DateRules.evaluateDay(a, state, bizDate);
-                if (!dayEval.ringsByRule) {
-                    keysToRemove.add(e.getKey());
-                    continue;
-                }
-
-                if (t.due <= nowWall) {
-                    boolean jumpedForward = isTimeChange && t.dueElapsed > 0 && nowElapsed < t.dueElapsed;
-                    boolean tooLate = (nowWall - t.due >= LATE_WINDOW_MS);
-                    boolean staleReboot = isBoot;
-
-                    if (staleReboot || jumpedForward || tooLate) {
-                        if (!t.nap && !DateRules.isConsumed(a, t.date)) {
-                            a.history.put(t.date, "missed");
-                            a.rearmedDates.remove(t.date);
-                            stateChanged = true;
-                            if (!Store.isUserUnlocked(ctx)) {
-                                Store.recordReceipt(ctx, a.id, t.date, "missed", a.scheduleVersion);
-                            }
-                            AlarmLog.d(ctx, "MISSED", "key=" + t.key
-                                    + " due=" + AlarmLog.formatWall(t.due, zone)
-                                    + " delaySec=" + Math.max(0L, (nowWall - t.due) / 1000L)
-                                    + " reason=" + (staleReboot ? "boot" : (jumpedForward ? "jump" : "late")));
-                        }
-                        keysToRemove.add(e.getKey());
-                    } else {
-                        // Still within 10-minute late window during same boot session; keep for delayed delivery
-                        if (t.nap) {
-                            keptNaps.put(e.getKey(), t);
-                        } else if (!DateRules.isConsumed(a, t.date)) {
-                            keptOverdueRegular.put(e.getKey(), t);
-                        } else {
-                            keysToRemove.add(e.getKey());
-                        }
-                    }
-                } else {
-                    if (t.nap) {
-                        keptNaps.put(e.getKey(), t);
-                    }
-                }
-            }
-
-            // 5. Mark expired one-time alarms whose date passed without firing (skipped or missed)
-            for (Alarm a : state.alarms) {
-                a.normalize();
-                if (!a.enabled || !a.isOnce() || a.date == null || a.date.isEmpty()) continue;
-                if (DateRules.isConsumed(a, a.date)) continue;
-                try {
-                    LocalDate d = LocalDate.parse(a.date);
-                    long trigMs = DateRules.triggerTime(d, a.hour, a.minute, zone).toInstant().toEpochMilli();
-                    if (trigMs <= nowWall) {
-                        DayEval eval = DateRules.evaluateDay(a, state, d);
-                        if (!eval.ringsByRule) {
-                            a.history.put(a.date, "skipped");
-                            a.rearmedDates.remove(a.date);
-                            if (DateRules.nextOccurrence(a, state, nowInstant, zone) == null) {
-                                a.enabled = false;
-                            }
-                            stateChanged = true;
-                            AlarmLog.d(ctx, "SKIPPED", "alarm=" + AlarmLog.shortId(a.id)
-                                    + " due=" + AlarmLog.formatWall(trigMs, zone)
-                                    + " delaySec=" + Math.max(0L, (nowWall - trigMs) / 1000L));
-                        } else if (isBoot || (nowWall - trigMs >= LATE_WINDOW_MS)) {
-                            // Only mark missed if not active and not in keptOverdueRegular
-                            String regKey = Ticket.regularKey(a.id);
-                            if (!keptOverdueRegular.containsKey(regKey) && !hasActiveForAlarm(book, a.id, a.date)) {
-                                a.history.put(a.date, "missed");
-                                a.rearmedDates.remove(a.date);
-                                if (DateRules.nextOccurrence(a, state, nowInstant, zone) == null) {
-                                    a.enabled = false;
-                                }
-                                stateChanged = true;
-                                AlarmLog.d(ctx, "MISSED", "alarm=" + AlarmLog.shortId(a.id)
-                                        + " due=" + AlarmLog.formatWall(trigMs, zone)
-                                        + " delaySec=" + Math.max(0L, (nowWall - trigMs) / 1000L)
-                                        + " reason=" + (isBoot ? "boot" : "late"));
-                            }
-                        }
-                    }
-                } catch (Exception ignored) {
-                }
-            }
-
-            if (stateChanged && Store.isUserUnlocked(ctx)) {
-                Store.saveState(ctx, state);
-            }
-
-            // 6. Build desired pending tickets map
-            Map<String, Ticket> desired = new LinkedHashMap<>();
-            desired.putAll(keptNaps);
-
-            for (Alarm a : state.alarms) {
-                if (!a.enabled) continue;
-                String regKey = Ticket.regularKey(a.id);
-
-                // If we have a valid delayed regular ticket still inside the 10-min window, keep it!
-                if (keptOverdueRegular.containsKey(regKey)) {
-                    Ticket ov = keptOverdueRegular.get(regKey);
-                    desired.put(regKey, ov);
-                    continue;
-                }
-
-                DateRules.NextOccurrence next = DateRules.nextOccurrence(a, state, nowInstant, zone);
-                if (next == null) continue;
-
-                long dueMs = next.trigger.toInstant().toEpochMilli();
-                String dateStr = next.date.toString();
-                String token = Ticket.regularToken(regKey, dateStr, dueMs, a.scheduleVersion);
-
-                Ticket existing = book.pending.get(regKey);
-                if (existing != null
-                        && token.equals(existing.token)
-                        && existing.due == dueMs) {
-                    // Refresh metadata (label/tone/volume/delay/vibrate) without resetting registered status!
-                    existing.label = a.label;
-                    existing.tone = a.tone;
-                    existing.volume = a.volume;
-                    existing.delay = a.snooze;
-                    existing.vibrating = a.vibrate;
-                    desired.put(regKey, existing);
-                } else {
-                    Ticket t = new Ticket();
-                    t.alarm = a.id;
-                    t.date = dateStr;
-                    t.label = a.label;
-                    t.tone = a.tone;
-                    t.key = regKey;
-                    t.token = token;
-                    t.due = dueMs;
-                    t.started = 0L;
-                    t.volume = a.volume;
-                    t.delay = a.snooze;
-                    t.vibrating = a.vibrate;
-                    t.nap = false;
-                    t.scheduleVersion = a.scheduleVersion;
-                    t.registered = false;
-                    t.dueElapsed = nowElapsed + Math.max(0L, dueMs - nowWall);
-                    desired.put(regKey, t);
-                }
-            }
-
-            // 7. Cancel removed or replaced registrations in AlarmManager
-            for (Map.Entry<String, Ticket> oldEntry : book.pending.entrySet()) {
-                String k = oldEntry.getKey();
-                Ticket oldT = oldEntry.getValue();
-                Ticket newT = desired.get(k);
-                if (newT == null || !oldT.token.equals(newT.token)) {
-                    cancelAlarm(ctx, k);
-                    bookChanged = true;
-                }
-            }
-
-            // Replace pending map with desired and persist BEFORE registering with AlarmManager
-            book.pending = desired;
-            Store.saveTicketBook(ctx, book);
-
-            // 8. Register tickets that need registration (preserving existing registered tickets unless forced)
             boolean exactAllowed = canScheduleExact(ctx);
             boolean regChanged = false;
             for (Ticket t : book.pending.values()) {
-                if (t.due <= nowWall) {
-                    // Delayed ticket waiting for imminent system delivery; don't overwrite unless forced or unregistered
-                    if ((forceReregister || !t.registered) && exactAllowed) {
-                        if (registerAlarm(ctx, t, nowWall, nowElapsed)) {
-                            t.registered = true;
-                            regChanged = true;
-                        }
-                    }
-                    continue;
-                }
                 if (!exactAllowed) {
                     if (t.registered) {
                         cancelAlarm(ctx, t.key);
                         t.registered = false;
                         regChanged = true;
                     }
-                    continue;
-                }
-                boolean needsRegister = forceReregister || !t.registered;
-                if (needsRegister) {
-                    if (registerAlarm(ctx, t, nowWall, nowElapsed)) {
-                        t.registered = true;
-                        regChanged = true;
-                    } else {
-                        t.registered = false;
-                        regChanged = true;
-                    }
+                } else if (forceReregister || !t.registered) {
+                    regChanged |= refreshRegistration(ctx, t, nowWall, nowElapsed);
                 }
             }
-
-            if (regChanged || bookChanged) {
-                Store.saveTicketBook(ctx, book);
-            }
+            if (regChanged) Store.saveTicketBook(ctx, book);
             if (forceReregister || isBoot || isTimeChange || stateChanged || bookChanged || regChanged) {
                 AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
                 AlarmLog.d(ctx, "RECONCILE", "force=" + forceReregister
@@ -413,45 +197,245 @@ public final class AlarmScheduler {
         }
     }
 
-    public static void scheduleNap(Context ctx, Ticket sourceTicket) {
-        synchronized (LOCK) {
-            long nowWall = System.currentTimeMillis();
-            long nowElapsed = SystemClock.elapsedRealtime();
-            int delayMin = sourceTicket.delay > 0 ? sourceTicket.delay : 5;
-            long dueMs = nowWall + delayMin * 60_000L;
+    /** Plan ticket and history changes before registering them with AlarmManager. */
+    static boolean prepareTickets(Context ctx, State state, TicketBook book, long nowWall, long nowElapsed,
+                                  ZoneId zone, boolean isBoot, boolean isTimeChange) {
+        Instant nowInstant = Instant.ofEpochMilli(nowWall);
+        boolean stateChanged = false;
+        // 1. On boot, clear interrupted active alarms from previous boot session
+        if (isBoot && !book.active.isEmpty()) {
+            book.active.clear();
+        }
 
-            Ticket nap = new Ticket();
-            nap.alarm = sourceTicket.alarm;
-            nap.date = sourceTicket.date;
-            nap.label = sourceTicket.label;
-            nap.tone = sourceTicket.tone;
-            nap.key = Ticket.napKey(sourceTicket.alarm, sourceTicket.date);
-            nap.token = Ticket.napToken(nap.key, dueMs, sourceTicket.scheduleVersion);
-            nap.due = dueMs;
-            nap.started = 0L;
-            nap.volume = sourceTicket.volume;
-            nap.delay = delayMin;
-            nap.vibrating = sourceTicket.vibrating;
-            nap.nap = true;
-            nap.scheduleVersion = sourceTicket.scheduleVersion;
-            nap.registered = false;
-            nap.dueElapsed = nowElapsed + delayMin * 60_000L;
+        // 2. Clean invalid/expired active tickets
+        Iterator<Map.Entry<String, Ticket>> actIt = book.active.entrySet().iterator();
+        while (actIt.hasNext()) {
+            Ticket t = actIt.next().getValue();
+            Alarm a = state.findAlarm(t.alarm);
+            boolean invalid = (a == null || !a.enabled || a.scheduleVersion != t.scheduleVersion);
+            boolean expired = (t.started > 0 && nowWall - t.started >= AUTO_STOP_MS);
+            if (invalid || expired) {
+                actIt.remove();
+            }
+        }
 
+        // 3. Clean expired or invalidated skipped naps
+        Iterator<Map.Entry<String, Ticket>> skipIt = book.skippedNaps.entrySet().iterator();
+        while (skipIt.hasNext()) {
+            Ticket t = skipIt.next().getValue();
+            Alarm a = state.findAlarm(t.alarm);
+            if (a == null || !a.enabled || a.scheduleVersion != t.scheduleVersion || t.due <= nowWall) {
+                skipIt.remove();
+            }
+        }
+
+        // 4. Inspect existing pending tickets for overdue / missed / clock-jump / invalidation
+        Map<String, Ticket> keptNaps = new LinkedHashMap<>();
+        Map<String, Ticket> keptOverdueRegular = new LinkedHashMap<>();
+
+        for (Map.Entry<String, Ticket> e : book.pending.entrySet()) {
+            Ticket t = e.getValue();
+            Alarm a = state.findAlarm(t.alarm);
+            if (a == null || !a.enabled || a.scheduleVersion != t.scheduleVersion) {
+                continue;
+            }
+
+            LocalDate bizDate;
+            try {
+                bizDate = LocalDate.parse(t.date);
+            } catch (Exception ex) {
+                continue;
+            }
+            DayEval dayEval = DateRules.evaluateDay(a, state, bizDate);
+            if (!dayEval.ringsByRule) {
+                continue;
+            }
+
+            if (t.due <= nowWall) {
+                boolean jumpedForward = isTimeChange && t.dueElapsed > 0 && nowElapsed < t.dueElapsed;
+                boolean tooLate = (nowWall - t.due >= LATE_WINDOW_MS);
+
+                if (jumpedForward || tooLate) {
+                    if (!t.nap && !DateRules.isConsumed(a, t.date)) {
+                        book.recordOutcome(a, t.date, "missed");
+                        stateChanged = true;
+                        AlarmLog.d(ctx, "MISSED", "key=" + t.key
+                                + " due=" + AlarmLog.formatWall(t.due, zone)
+                                + " delaySec=" + Math.max(0L, (nowWall - t.due) / 1000L)
+                                + " reason=" + (jumpedForward ? "jump" : "late"));
+                    }
+                } else {
+                    // The wall-clock late window also applies across reboot.
+                    if (t.nap) {
+                        keptNaps.put(e.getKey(), t);
+                    } else if (!DateRules.isConsumed(a, t.date)) {
+                        keptOverdueRegular.put(e.getKey(), t);
+                    }
+                }
+            } else if (t.nap) {
+                keptNaps.put(e.getKey(), t);
+            }
+        }
+
+        // 5. Mark expired one-time alarms whose date passed without firing (skipped or missed)
+        for (Alarm a : state.alarms) {
+            a.normalize();
+            if (!a.enabled || !a.isOnce() || a.date == null || a.date.isEmpty()) continue;
+            if (DateRules.isConsumed(a, a.date)) continue;
+            try {
+                LocalDate d = LocalDate.parse(a.date);
+                long trigMs = DateRules.triggerTime(d, a.hour, a.minute, zone).toInstant().toEpochMilli();
+                if (trigMs <= nowWall) {
+                    DayEval eval = DateRules.evaluateDay(a, state, d);
+                    if (!eval.ringsByRule) {
+                        book.recordOutcome(a, a.date, "skipped");
+                        stateChanged = true;
+                        AlarmLog.d(ctx, "SKIPPED", "alarm=" + AlarmLog.shortId(a.id)
+                                + " due=" + AlarmLog.formatWall(trigMs, zone)
+                                + " delaySec=" + Math.max(0L, (nowWall - trigMs) / 1000L));
+                    } else if (nowWall - trigMs >= LATE_WINDOW_MS) {
+                        // Only mark missed if not active and not in keptOverdueRegular
+                        String regKey = Ticket.regularKey(a.id);
+                        if (!keptOverdueRegular.containsKey(regKey) && !hasActiveForAlarm(book, a.id, a.date)) {
+                            book.recordOutcome(a, a.date, "missed");
+                            stateChanged = true;
+                            AlarmLog.d(ctx, "MISSED", "alarm=" + AlarmLog.shortId(a.id)
+                                    + " due=" + AlarmLog.formatWall(trigMs, zone)
+                                    + " delaySec=" + Math.max(0L, (nowWall - trigMs) / 1000L)
+                                    + " reason=late");
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        // 6. Build desired pending tickets map
+        Map<String, Ticket> desired = new LinkedHashMap<>();
+        desired.putAll(keptNaps);
+
+        for (Alarm a : state.alarms) {
+            if (!a.enabled) continue;
+            String regKey = Ticket.regularKey(a.id);
+
+            // If we have a valid delayed regular ticket still inside the 10-min window, keep it!
+            if (keptOverdueRegular.containsKey(regKey)) {
+                Ticket ov = keptOverdueRegular.get(regKey);
+                desired.put(regKey, ov);
+                continue;
+            }
+
+            DateRules.NextOccurrence next = DateRules.nextOccurrence(a, state, nowInstant, zone);
+            if (next == null) {
+                // A consumed one-time alarm stays enabled through playback and every snooze.
+                if (a.isOnce() && DateRules.isConsumed(a, a.date)
+                        && !hasTicketFor(book.active.values(), a.id)
+                        && !hasTicketFor(keptNaps.values(), a.id)
+                        && !book.skippedNaps.containsKey(a.id)) {
+                    a.enabled = false;
+                    stateChanged = true;
+                }
+                continue;
+            }
+
+            long dueMs = next.trigger.toInstant().toEpochMilli();
+            String dateStr = next.date.toString();
+            String token = Ticket.regularToken(regKey, dateStr, dueMs, a.scheduleVersion);
+
+            Ticket existing = book.pending.get(regKey);
+            if (existing != null
+                    && token.equals(existing.token)
+                    && existing.due == dueMs) {
+                // Refresh metadata (label/tone/volume/delay/vibrate) without resetting registered status!
+                existing.label = a.label;
+                existing.tone = a.tone;
+                existing.volume = a.volume;
+                existing.delay = a.snooze;
+                existing.vibrating = a.vibrate;
+                desired.put(regKey, existing);
+            } else {
+                Ticket t = new Ticket();
+                t.alarm = a.id;
+                t.date = dateStr;
+                t.label = a.label;
+                t.tone = a.tone;
+                t.key = regKey;
+                t.token = token;
+                t.due = dueMs;
+                t.started = 0L;
+                t.volume = a.volume;
+                t.delay = a.snooze;
+                t.vibrating = a.vibrate;
+                t.nap = false;
+                t.scheduleVersion = a.scheduleVersion;
+                t.registered = false;
+                t.dueElapsed = nowElapsed + Math.max(0L, dueMs - nowWall);
+                desired.put(regKey, t);
+            }
+        }
+
+        book.pending = desired;
+        return stateChanged;
+    }
+
+    private static boolean hasTicketFor(Iterable<Ticket> tickets, String alarmId) {
+        for (Ticket t : tickets) {
+            if (alarmId.equals(t.alarm)) return true;
+        }
+        return false;
+    }
+
+    public static void finishRinging(Context ctx, String token, boolean snooze) {
+        synchronized (Store.class) {
             TicketBook book = Store.loadTicketBook(ctx);
-            book.skippedNaps.remove(sourceTicket.alarm);
-            book.pending.put(nap.key, nap);
-            Store.saveTicketBook(ctx, book);
-
-            boolean ok = canScheduleExact(ctx) && registerAlarm(ctx, nap, nowWall, nowElapsed);
-            if (ok) {
-                nap.registered = true;
+            if (book.active.isEmpty()) return;
+            String key = token == null || token.isEmpty() ? book.active.keySet().iterator().next() : token;
+            Ticket target = book.active.remove(key);
+            if (target == null) return;
+            if (snooze) {
+                // Remove the active ticket and publish its replacement in the same commit.
+                scheduleNap(ctx, book, target);
+            } else {
                 Store.saveTicketBook(ctx, book);
             }
-            AlarmLog.d(ctx, "NAP", "key=" + nap.key
-                    + " due=" + AlarmLog.formatWall(dueMs)
-                    + " delayMin=" + delayMin
-                    + " ok=" + ok);
+            reconcile(ctx, false);
         }
+    }
+
+    private static void scheduleNap(Context ctx, TicketBook book, Ticket sourceTicket) {
+        long nowWall = System.currentTimeMillis();
+        long nowElapsed = SystemClock.elapsedRealtime();
+        int delayMin = sourceTicket.delay > 0 ? sourceTicket.delay : 5;
+        long dueMs = nowWall + delayMin * 60_000L;
+
+        Ticket nap = new Ticket();
+        nap.alarm = sourceTicket.alarm;
+        nap.date = sourceTicket.date;
+        nap.label = sourceTicket.label;
+        nap.tone = sourceTicket.tone;
+        nap.key = Ticket.napKey(sourceTicket.alarm, sourceTicket.date);
+        nap.token = Ticket.napToken(nap.key, dueMs, sourceTicket.scheduleVersion);
+        nap.due = dueMs;
+        nap.started = 0L;
+        nap.volume = sourceTicket.volume;
+        nap.delay = delayMin;
+        nap.vibrating = sourceTicket.vibrating;
+        nap.nap = true;
+        nap.scheduleVersion = sourceTicket.scheduleVersion;
+        nap.registered = false;
+        nap.dueElapsed = nowElapsed + delayMin * 60_000L;
+
+        book.skippedNaps.remove(sourceTicket.alarm);
+        book.pending.put(nap.key, nap);
+        if (!Store.saveTicketBook(ctx, book)) return;
+
+        if (canScheduleExact(ctx) && refreshRegistration(ctx, nap, nowWall, nowElapsed)) {
+            Store.saveTicketBook(ctx, book);
+        }
+        AlarmLog.d(ctx, "NAP", "key=" + nap.key
+                + " due=" + AlarmLog.formatWall(dueMs)
+                + " delayMin=" + delayMin
+                + " ok=" + nap.registered);
     }
 
     private static boolean hasActiveForAlarm(TicketBook book, String alarmId, String day) {
@@ -461,14 +445,18 @@ public final class AlarmScheduler {
         return false;
     }
 
-    public static boolean registerAlarm(Context ctx, Ticket ticket, long nowWall, long nowElapsed) {
+    /** Attempts registration and reports whether the ticket book needs another commit. */
+    public static boolean refreshRegistration(Context ctx, Ticket ticket, long nowWall, long nowElapsed) {
+        return ticket.recordRegistration(registerAlarm(ctx, ticket), nowWall, nowElapsed);
+    }
+
+    private static boolean registerAlarm(Context ctx, Ticket ticket) {
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) {
             AlarmLog.d(ctx, "REGISTER", "key=" + ticket.key + " due=" + AlarmLog.formatWall(ticket.due) + " ok=false err=am-null");
             return false;
         }
         try {
-            ticket.dueElapsed = nowElapsed + Math.max(0L, ticket.due - nowWall);
             PendingIntent firePi = buildFirePendingIntent(ctx, ticket.key, ticket.token);
             PendingIntent showPi = buildShowPendingIntent(ctx, ticket.key);
             AlarmManager.AlarmClockInfo info = new AlarmManager.AlarmClockInfo(ticket.due, showPi);

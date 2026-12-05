@@ -21,6 +21,8 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import androidx.core.content.ContextCompat;
+
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -76,11 +78,7 @@ public class RingActivity extends Activity {
     protected void onStart() {
         super.onStart();
         IntentFilter f = new IntentFilter(AlarmScheduler.ACTION_ACTIVE_CHANGED);
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(activeReceiver, f, RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(activeReceiver, f);
-        }
+        ContextCompat.registerReceiver(this, activeReceiver, f, ContextCompat.RECEIVER_NOT_EXPORTED);
         render();
     }
 

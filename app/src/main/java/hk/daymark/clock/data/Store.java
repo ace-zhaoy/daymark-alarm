@@ -17,8 +17,6 @@ import java.util.TreeSet;
 
 import hk.daymark.clock.logic.DateRules;
 import hk.daymark.clock.logic.HkOfficial;
-import hk.daymark.clock.model.Alarm;
-import hk.daymark.clock.model.Receipt;
 import hk.daymark.clock.model.Source;
 import hk.daymark.clock.model.State;
 import hk.daymark.clock.model.TicketBook;
@@ -27,7 +25,8 @@ public final class Store {
     public static final int BOOT_FORMAT = 2;
 
     private static final Gson GSON = new GsonBuilder().create();
-    private static final Object LOCK = new Object();
+    // Ticket transitions hold this same monitor across their read, mutation and commit.
+    private static final Object LOCK = Store.class;
 
     private Store() {
     }
@@ -78,28 +77,13 @@ public final class Store {
 
             // Merge any Direct Boot receipts
             TicketBook book = loadTicketBook(ctx);
-            if (!book.receipts.isEmpty()) {
-                for (Receipt r : book.receipts) {
-                    Alarm a = state.findAlarm(r.id);
-                    if (a != null && a.scheduleVersion == r.scheduleVersion) {
-                        a.history.put(r.day, r.status);
-                        a.rearmedDates.remove(r.day);
-                        if (a.isOnce() && r.day.equals(a.date)
-                                && DateRules.nextOccurrence(a, state, Instant.now(), ZoneId.systemDefault()) == null) {
-                            a.enabled = false;
-                        }
-                        changed = true;
-                    }
-                }
-                book.receipts.clear();
-                saveTicketBook(ctx, book);
-            }
-
+            changed |= book.applyReceipts(state);
             if (changed) {
-                saveState(ctx, state);
+                if (!saveCredentialState(ctx, state)) return state;
             } else {
                 ensureBootPlanUpToDate(ctx, state, sp.getLong("version", 0L));
             }
+            acknowledgeReceipts(ctx, book);
             return state;
         }
     }
@@ -111,16 +95,35 @@ public final class Store {
                 saveBootPlan(ctx, state, getBootVersion(ctx) + 1);
                 return;
             }
-            SharedPreferences sp = ctx.getSharedPreferences("calendar", Context.MODE_PRIVATE);
-            long nextVer = sp.getLong("version", 0L) + 1L;
-            String json = GSON.toJson(state);
-            sp.edit()
-                    .putString("state", json)
-                    .putLong("version", nextVer)
-                    .commit();
+            saveCredentialState(ctx, state);
+        }
+    }
 
-            State bootPlan = DateRules.buildBootPlan(state, Instant.now(), ZoneId.systemDefault());
-            saveBootPlan(ctx, bootPlan, nextVer);
+    private static boolean saveCredentialState(Context ctx, State state) {
+        SharedPreferences sp = ctx.getSharedPreferences("calendar", Context.MODE_PRIVATE);
+        long nextVer = sp.getLong("version", 0L) + 1L;
+        if (!sp.edit().putString("state", GSON.toJson(state)).putLong("version", nextVer).commit()) {
+            return false;
+        }
+        saveBootPlan(ctx, DateRules.buildBootPlan(state, Instant.now(), ZoneId.systemDefault()), nextVer);
+        return true;
+    }
+
+    private static void acknowledgeReceipts(Context ctx, TicketBook book) {
+        if (!book.receipts.isEmpty()) {
+            book.receipts.clear();
+            saveTicketBook(ctx, book);
+        }
+    }
+
+    /** The caller has already committed the ticket transitions and their receipts together. */
+    public static void saveReconciledState(Context ctx, State state, TicketBook book, boolean unlocked) {
+        synchronized (LOCK) {
+            if (unlocked) {
+                if (saveCredentialState(ctx, state)) acknowledgeReceipts(ctx, book);
+            } else {
+                saveBootPlan(ctx, state, getBootVersion(ctx));
+            }
         }
     }
 
@@ -139,6 +142,7 @@ public final class Store {
                 plan = new State();
             }
             plan.normalize();
+            loadTicketBook(ctx).applyReceipts(plan);
             return plan;
         }
     }
@@ -197,41 +201,11 @@ public final class Store {
         }
     }
 
-    public static void saveTicketBook(Context ctx, TicketBook book) {
+    public static boolean saveTicketBook(Context ctx, TicketBook book) {
         synchronized (LOCK) {
             book.normalize();
             SharedPreferences sp = Prefs.deContext(ctx).getSharedPreferences("tickets", Context.MODE_PRIVATE);
-            sp.edit().putString("book", GSON.toJson(book)).commit();
-        }
-    }
-
-    public static void recordReceipt(Context ctx, String alarmId, String day, String status, int scheduleVersion) {
-        synchronized (LOCK) {
-            if (isUserUnlocked(ctx)) {
-                State state = loadCredentialState(ctx);
-                Alarm a = state.findAlarm(alarmId);
-                if (a != null && a.scheduleVersion == scheduleVersion) {
-                    a.history.put(day, status);
-                    a.rearmedDates.remove(day);
-                    if (a.isOnce() && day.equals(a.date)
-                            && DateRules.nextOccurrence(a, state, Instant.now(), ZoneId.systemDefault()) == null) {
-                        a.enabled = false;
-                    }
-                    saveState(ctx, state);
-                }
-            } else {
-                // In Direct Boot: update boot_rules plan + enqueue receipt for unlock merge
-                State plan = loadBootPlan(ctx);
-                Alarm a = plan.findAlarm(alarmId);
-                if (a != null && a.scheduleVersion == scheduleVersion) {
-                    a.history.put(day, status);
-                    a.rearmedDates.remove(day);
-                    saveBootPlan(ctx, plan, getBootVersion(ctx));
-                }
-                TicketBook book = loadTicketBook(ctx);
-                book.receipts.add(new Receipt(alarmId, day, status, scheduleVersion));
-                saveTicketBook(ctx, book);
-            }
+            return sp.edit().putString("book", GSON.toJson(book)).commit();
         }
     }
 

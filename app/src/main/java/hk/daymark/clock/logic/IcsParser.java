@@ -6,6 +6,7 @@ import org.dmfs.rfc5545.recur.InvalidRecurrenceRuleException;
 import org.dmfs.rfc5545.recur.RecurrenceRule;
 import org.dmfs.rfc5545.recur.RecurrenceRuleIterator;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -14,7 +15,6 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -67,6 +68,10 @@ public final class IcsParser {
         Map<String, String> recurrenceIdParams = Collections.emptyMap();
 
         int orderIndex = 0;
+
+        boolean hasRule() {
+            return rruleVal != null && !rruleVal.isEmpty();
+        }
     }
 
     private static class ParsedMoment {
@@ -74,6 +79,52 @@ public final class IcsParser {
         LocalDate localDate;
         DateTime rfcDateTime;
         ZoneId zone;
+        ZoneId wallZone; // Non-null for DATE-TIME values written with a TZID.
+
+        ZoneId displayZone() {
+            return allDay || rfcDateTime.isFloating() ? ZoneOffset.UTC : zone;
+        }
+    }
+
+    /** A detached event is keyed by its original start, even after rescheduling. */
+    private static class EventChange {
+        final RawEvent event;
+        final ParsedMoment start;
+        final Instant originalId;
+        final Instant actualStart;
+        final Duration shift;
+        final ZoneId shiftZone;
+        final String summary;
+        final int spanDays;
+        final Set<Instant> exclusions;
+
+        EventChange(RawEvent event, ParsedMoment start, Instant original, String summary, int spanDays,
+                    Set<Instant> exclusions, ZoneId seriesZone) {
+            this.event = event;
+            this.start = start;
+            this.originalId = original;
+            this.actualStart = occurrenceKey(start.rfcDateTime);
+            this.shiftZone = seriesZone != null && seriesZone.equals(start.wallZone) ? seriesZone : ZoneOffset.UTC;
+            this.shift = Duration.between(original.atZone(shiftZone).toLocalDateTime(),
+                    actualStart.atZone(shiftZone).toLocalDateTime());
+            this.summary = summary;
+            this.spanDays = start.allDay ? spanDays : 1;
+            this.exclusions = exclusions;
+        }
+
+        Instant shiftedStart(Instant id) {
+            if (id.equals(originalId)) return actualStart;
+            if (shift.isZero() || ZoneOffset.UTC.equals(shiftZone)) return id.plus(shift);
+            // A series moved within its own TZID keeps the new local time across DST.
+            ZonedDateTime local = id.atZone(shiftZone);
+            return ZonedDateTime.ofLocal(local.toLocalDateTime().plus(shift), shiftZone, local.getOffset()).toInstant();
+        }
+
+        void emit(TreeMap<String, List<String>> result, Instant actual, LocalDate from, LocalDate to) {
+            if (!"CANCELLED".equals(event.status) && !exclusions.contains(actual) && shouldKeepEvent(start.allDay, summary)) {
+                emitSpan(result, actual.atZone(start.displayZone()).toLocalDate(), spanDays, summary, from, to);
+            }
+        }
     }
 
     public static TreeMap<String, List<String>> parse(String content, LocalDate from, LocalDate to,
@@ -223,124 +274,104 @@ public final class IcsParser {
         TreeMap<String, List<String>> result = new TreeMap<>();
 
         for (List<RawEvent> group : byUid.values()) {
-            RawEvent master = null;
-            Map<LocalDate, RawEvent> overridesByRecDate = new LinkedHashMap<>();
-            List<RawEvent> thisAndFutureOverrides = new ArrayList<>();
+            expandSeries(group, result, from, to, calZone, effectiveFallback);
+        }
+        return result;
+    }
 
-            for (RawEvent ev : group) {
-                if (ev.recurrenceIdVal == null) {
-                    if (master == null || ev.sequence >= master.sequence) {
-                        master = ev;
-                    }
-                } else {
-                    ParsedMoment recMom = parseMoment(ev.recurrenceIdVal, ev.recurrenceIdParams, calZone, effectiveFallback);
-                    if (recMom == null) continue;
-                    String range = ev.recurrenceIdParams.get("RANGE");
-                    if ("THISANDFUTURE".equalsIgnoreCase(range)) {
-                        thisAndFutureOverrides.add(ev);
-                    } else {
-                        RawEvent existing = overridesByRecDate.get(recMom.localDate);
-                        if (existing == null || ev.sequence >= existing.sequence) {
-                            overridesByRecDate.put(recMom.localDate, ev);
-                        }
-                    }
-                }
-            }
-
-            // Sort THISANDFUTURE overrides by their recurrence date
-            LocalDate earliestThisAndFuture = null;
-            for (RawEvent taf : thisAndFutureOverrides) {
-                ParsedMoment rm = parseMoment(taf.recurrenceIdVal, taf.recurrenceIdParams, calZone, effectiveFallback);
-                if (rm != null && (earliestThisAndFuture == null || rm.localDate.isBefore(earliestThisAndFuture))) {
-                    earliestThisAndFuture = rm.localDate;
-                }
-            }
-
-            // 1. Expand master if present and not CANCELLED
-            if (master != null && master.dtStartVal != null) {
-                ParsedMoment startMom = parseMoment(master.dtStartVal, master.dtStartParams, calZone, effectiveFallback);
-                if (startMom == null) {
-                    throw new ParseException("Invalid DTSTART: " + master.dtStartVal);
-                }
-                int spanDays = computeSpanDays(master, startMom, calZone, effectiveFallback);
-
-                // Collect EXDATE local dates
-                Set<LocalDate> exDates = new HashSet<>();
-                for (int i = 0; i < master.exdateVals.size(); i++) {
-                    String[] multi = master.exdateVals.get(i).split(",");
-                    for (String v : multi) {
-                        ParsedMoment exm = parseMoment(v.trim(), master.exdateParams.get(i), calZone, effectiveFallback);
-                        if (exm != null) exDates.add(exm.localDate);
-                    }
-                }
-
-                // Expand occurrences (master start + RRULE + RDATE)
-                List<LocalDate> occDates = expandOccurrences(master, startMom, from, to, spanDays, calZone, effectiveFallback);
-
-                boolean masterCancelled = "CANCELLED".equals(master.status);
-                if (!masterCancelled) {
-                    String summary = master.summary != null ? master.summary.trim() : "";
-                    if (shouldKeepEvent(startMom.allDay, summary)) {
-                        for (LocalDate occ : occDates) {
-                            if (exDates.contains(occ)) continue;
-                            if (overridesByRecDate.containsKey(occ)) continue;
-                            if (earliestThisAndFuture != null && !occ.isBefore(earliestThisAndFuture)) continue;
-                            emitSpan(result, occ, startMom.allDay ? spanDays : 1, summary, from, to);
-                        }
-                    }
-                }
-            }
-
-            // 2. Process single-instance overrides
-            for (RawEvent ov : overridesByRecDate.values()) {
-                if ("CANCELLED".equals(ov.status)) continue;
-                String summary = ov.summary != null ? ov.summary.trim()
-                        : (master != null && master.summary != null ? master.summary.trim() : "");
-                String dtStartStr = ov.dtStartVal != null ? ov.dtStartVal : ov.recurrenceIdVal;
-                Map<String, String> dtStartP = ov.dtStartVal != null ? ov.dtStartParams : ov.recurrenceIdParams;
-                ParsedMoment ovStart = parseMoment(dtStartStr, dtStartP, calZone, effectiveFallback);
-                if (ovStart == null) continue;
-
-                int spanDays;
-                if (ov.dtEndVal != null || ov.durationVal != null) {
-                    spanDays = computeSpanDays(ov, ovStart, calZone, effectiveFallback);
-                } else if (master != null && master.dtStartVal != null) {
-                    ParsedMoment mStart = parseMoment(master.dtStartVal, master.dtStartParams, calZone, effectiveFallback);
-                    spanDays = mStart != null ? computeSpanDays(master, mStart, calZone, effectiveFallback) : 1;
-                } else {
-                    spanDays = 1;
-                }
-
-                if (shouldKeepEvent(ovStart.allDay, summary)) {
-                    emitSpan(result, ovStart.localDate, ovStart.allDay ? spanDays : 1, summary, from, to);
-                }
-            }
-
-            // 3. Process THISANDFUTURE overrides
-            thisAndFutureOverrides.sort(Comparator.comparingInt(e -> e.sequence));
-            for (RawEvent taf : thisAndFutureOverrides) {
-                if ("CANCELLED".equals(taf.status)) continue;
-                String summary = taf.summary != null ? taf.summary.trim()
-                        : (master != null && master.summary != null ? master.summary.trim() : "");
-                String dtStartStr = taf.dtStartVal != null ? taf.dtStartVal : taf.recurrenceIdVal;
-                Map<String, String> dtStartP = taf.dtStartVal != null ? taf.dtStartParams : taf.recurrenceIdParams;
-                ParsedMoment tafStart = parseMoment(dtStartStr, dtStartP, calZone, effectiveFallback);
-                if (tafStart == null) continue;
-
-                int spanDays = (taf.dtEndVal != null || taf.durationVal != null)
-                        ? computeSpanDays(taf, tafStart, calZone, effectiveFallback)
-                        : 1;
-                List<LocalDate> occs = expandOccurrences(taf, tafStart, from, to, spanDays, calZone, effectiveFallback);
-                if (shouldKeepEvent(tafStart.allDay, summary)) {
-                    for (LocalDate occ : occs) {
-                        if (overridesByRecDate.containsKey(occ)) continue;
-                        emitSpan(result, occ, tafStart.allDay ? spanDays : 1, summary, from, to);
-                    }
-                }
+    private static void expandSeries(List<RawEvent> group, TreeMap<String, List<String>> result,
+                                     LocalDate from, LocalDate to, ZoneId calZone, ZoneId fallback) throws ParseException {
+        RawEvent master = null;
+        for (RawEvent event : group) {
+            if (event.recurrenceIdVal == null && (master == null || event.sequence >= master.sequence)) {
+                master = event;
             }
         }
 
-        return result;
+        ParsedMoment start = null;
+        String summary = master != null && master.summary != null ? master.summary.trim() : "";
+        int span = 1;
+        if (master != null && master.dtStartVal != null) {
+            start = parseMoment(master.dtStartVal, master.dtStartParams, calZone, fallback);
+            if (start == null) throw new ParseException("Invalid DTSTART: " + master.dtStartVal);
+            span = computeSpanDays(master, start, calZone, fallback);
+        }
+
+        TreeMap<Instant, EventChange> ranges = new TreeMap<>();
+        Map<Instant, EventChange> singles = new LinkedHashMap<>();
+        for (RawEvent event : group) {
+            if (event.recurrenceIdVal == null) continue;
+            ParsedMoment id = parseMoment(event.recurrenceIdVal, event.recurrenceIdParams, calZone, fallback);
+            if (id == null) continue;
+            Instant key = occurrenceKey(id.rfcDateTime);
+            Map<Instant, EventChange> changes = "THISANDFUTURE".equalsIgnoreCase(event.recurrenceIdParams.get("RANGE"))
+                    ? ranges : singles;
+            EventChange previous = changes.get(key);
+            if (previous != null && previous.event.sequence > event.sequence) continue;
+            ParsedMoment moved = event.dtStartVal == null ? id
+                    : parseMoment(event.dtStartVal, event.dtStartParams, calZone, fallback);
+            if (moved == null) continue;
+            int newSpan = event.dtEndVal != null || event.durationVal != null
+                    ? computeSpanDays(event, moved, calZone, fallback) : span;
+            String newSummary = event.summary != null ? event.summary.trim() : summary;
+            changes.put(key, new EventChange(event, moved, key, newSummary, newSpan,
+                    dateList(event.exdateVals, event.exdateParams, calZone, fallback, moved.allDay),
+                    start != null ? start.wallZone : id.wallZone));
+        }
+        // At a shared anchor, its newest edit wins. The range still governs later master IDs.
+        singles.entrySet().removeIf(entry -> {
+            EventChange range = ranges.get(entry.getKey());
+            return range != null && range.event.sequence > entry.getValue().event.sequence;
+        });
+
+        Set<Instant> excluded = start == null ? Collections.emptySet()
+                : dateList(master.exdateVals, master.exdateParams, calZone, fallback, start.allDay);
+        boolean expandMaster = start != null && !"CANCELLED".equals(master.status);
+        if (expandMaster) {
+            EventChange original = new EventChange(master, start, occurrenceKey(start.rfcDateTime),
+                    summary, span, excluded, start.wallZone);
+            // A later original instance may move back inside the requested window.
+            Duration earliestShift = Duration.ZERO;
+            for (EventChange change : ranges.values()) {
+                if (change.shift.compareTo(earliestShift) < 0) earliestShift = change.shift;
+            }
+            Instant end = expansionEnd(to, start).minus(earliestShift);
+            Set<Instant> originals = ruleStarts(master, start, end);
+            originals.addAll(dateList(master.rdateVals, master.rdateParams, calZone, fallback, false));
+            for (Instant id : originals) {
+                if (excluded.contains(id) || singles.containsKey(id)) continue;
+                Map.Entry<Instant, EventChange> range = ranges.floorEntry(id);
+                EventChange change = range == null ? original : range.getValue();
+                if (range == null || !change.event.hasRule()) {
+                    change.emit(result, change.shiftedStart(id), from, to);
+                }
+            }
+        }
+        for (EventChange change : singles.values()) {
+            change.emit(result, change.actualStart, from, to);
+        }
+
+        // RDATE adds written starts. A replacement RRULE defines a new series from its DTSTART.
+        for (Map.Entry<Instant, EventChange> range : ranges.entrySet()) {
+            EventChange change = range.getValue();
+            if ("CANCELLED".equals(change.event.status)) continue;
+            RawEvent event = change.event;
+            boolean expandRule = event.hasRule() || !expandMaster;
+            if (!expandRule && event.rdateVals.isEmpty()) continue;
+            Set<Instant> additions = dateList(event.rdateVals, event.rdateParams, calZone, fallback, false);
+            TreeSet<Instant> starts = expandRule
+                    ? ruleStarts(event, change.start, expansionEnd(to, change.start)) : new TreeSet<>();
+            starts.addAll(additions);
+            Instant nextRange = ranges.higherKey(range.getKey());
+            for (Instant actual : starts) {
+                if (nextRange != null && !actual.isBefore(nextRange)) break;
+                // Only the replacement DTSTART explicitly refers to an original master instance.
+                Instant id = actual.equals(change.actualStart) ? change.originalId : actual;
+                Instant exclusionId = additions.contains(actual) ? actual : id;
+                if (singles.containsKey(id) || excluded.contains(exclusionId)) continue;
+                change.emit(result, actual, from, to);
+            }
+        }
     }
 
     private static boolean shouldKeepEvent(boolean allDay, String summary) {
@@ -368,13 +399,15 @@ public final class IcsParser {
         }
     }
 
-    private static List<LocalDate> expandOccurrences(RawEvent ev, ParsedMoment startMom,
-                                                     LocalDate from, LocalDate to, int spanDays,
-                                                     ZoneId calZone, ZoneId fallbackZone) throws ParseException {
-        List<LocalDate> out = new ArrayList<>();
-        Set<LocalDate> seen = new HashSet<>();
+    private static Instant expansionEnd(LocalDate to, ParsedMoment start) {
+        LocalDate end = to != null ? to : start.localDate.plusYears(10);
+        // Include the entire last local day in every time zone; emitSpan clips both ends.
+        return end.plusDays(2).atStartOfDay(ZoneOffset.UTC).toInstant();
+    }
 
-        if (ev.rruleVal != null && !ev.rruleVal.isEmpty()) {
+    private static TreeSet<Instant> ruleStarts(RawEvent ev, ParsedMoment startMom, Instant end) throws ParseException {
+        TreeSet<Instant> out = new TreeSet<>();
+        if (ev.hasRule()) {
             RecurrenceRule rule;
             try {
                 rule = new RecurrenceRule(ev.rruleVal);
@@ -387,45 +420,37 @@ public final class IcsParser {
             }
 
             RecurrenceRuleIterator it = rule.iterator(startMom.rfcDateTime);
-            LocalDate stopAfter = to != null ? to.plusDays(1) : startMom.localDate.plusYears(10);
-            int guard = 0;
-            while (it.hasNext() && guard < MAX_RRULE_EXPANSIONS) {
-                guard++;
-                DateTime dt = it.nextDateTime();
-                LocalDate d = rfcDateTimeToLocalDate(dt, startMom.allDay, startMom.zone);
-                if (d.isAfter(stopAfter)) {
-                    break;
-                }
-                if (seen.add(d)) {
-                    out.add(d);
-                }
+            for (int count = 0; it.hasNext() && count < MAX_RRULE_EXPANSIONS; count++) {
+                Instant instance = occurrenceKey(it.nextDateTime());
+                if (!instance.isBefore(end)) break;
+                out.add(instance);
             }
         } else {
-            if (seen.add(startMom.localDate)) {
-                out.add(startMom.localDate);
-            }
+            out.add(occurrenceKey(startMom.rfcDateTime));
         }
-
-        // Add RDATE entries
-        for (int i = 0; i < ev.rdateVals.size(); i++) {
-            String[] multi = ev.rdateVals.get(i).split(",");
-            for (String v : multi) {
-                ParsedMoment rm = parseMoment(v.trim(), ev.rdateParams.get(i), calZone, fallbackZone);
-                if (rm != null && seen.add(rm.localDate)) {
-                    out.add(rm.localDate);
-                }
-            }
-        }
-
-        Collections.sort(out);
         return out;
     }
 
-    private static LocalDate rfcDateTimeToLocalDate(DateTime dt, boolean allDay, ZoneId zone) {
-        if (allDay || dt.isFloating() || zone == null) {
-            return LocalDate.of(dt.getYear(), dt.getMonth() + 1, dt.getDayOfMonth());
+    private static Set<Instant> dateList(List<String> values, List<Map<String, String>> params,
+                                         ZoneId calZone, ZoneId fallbackZone, boolean datesOnly) {
+        Set<Instant> dates = new HashSet<>();
+        for (int i = 0; i < values.size(); i++) {
+            for (String raw : values.get(i).split(",")) {
+                ParsedMoment moment = parseMoment(raw.trim(), params.get(i), calZone, fallbackZone);
+                if (moment == null) continue;
+                // Some all-day feeds export a timed EXDATE in the calendar's time zone.
+                dates.add(datesOnly ? moment.localDate.atStartOfDay(ZoneOffset.UTC).toInstant()
+                        : occurrenceKey(moment.rfcDateTime));
+            }
         }
-        return Instant.ofEpochMilli(dt.getTimestamp()).atZone(zone).toLocalDate();
+        return dates;
+    }
+
+    private static Instant occurrenceKey(DateTime dt) {
+        if (!dt.isFloating() && !dt.isAllDay()) return Instant.ofEpochMilli(dt.getTimestamp());
+        // Use UTC as a civil-time coordinate for floating times and DATE values.
+        return LocalDateTime.of(dt.getYear(), dt.getMonth() + 1, dt.getDayOfMonth(),
+                dt.getHours(), dt.getMinutes(), dt.getSeconds()).toInstant(ZoneOffset.UTC);
     }
 
     private static int computeSpanDays(RawEvent ev, ParsedMoment startMom, ZoneId calZone, ZoneId fallbackZone) {
@@ -498,6 +523,7 @@ public final class IcsParser {
                 ZoneId z = safeZone(tzid);
                 pm.localDate = ldt.toLocalDate();
                 pm.zone = z != null ? z : fallbackZone;
+                pm.wallZone = pm.zone;
                 TimeZone tz = TimeZone.getTimeZone(pm.zone.getId());
                 pm.rfcDateTime = new DateTime(tz, y, mo - 1, d, hh, mm, ss);
             } else {

@@ -46,7 +46,9 @@ public class AlarmReceiver extends BroadcastReceiver {
                 return;
             }
             if (AlarmScheduler.ACTION_FIRE.equals(action)) {
-                handleFire(context, intent);
+                synchronized (Store.class) {
+                    handleFire(context, intent);
+                }
             }
         } finally {
             if (wl != null && wl.isHeld()) {
@@ -68,6 +70,7 @@ public class AlarmReceiver extends BroadcastReceiver {
         long nowElapsed = android.os.SystemClock.elapsedRealtime();
         ZoneId zone = ZoneId.systemDefault();
 
+        State state = Store.loadState(ctx);
         TicketBook book = Store.loadTicketBook(ctx);
         Ticket t = book.pending.get(key);
         if (t == null) {
@@ -79,7 +82,6 @@ public class AlarmReceiver extends BroadcastReceiver {
             return;
         }
 
-        State state = Store.loadState(ctx);
         Alarm a = state.findAlarm(t.alarm);
         if (a == null || !a.enabled || a.scheduleVersion != t.scheduleVersion) {
             AlarmLog.d(ctx, "FIRE_RX", "key=" + key + " drop=alarm-invalid");
@@ -123,7 +125,7 @@ public class AlarmReceiver extends BroadcastReceiver {
         // Early arrival: re-register and wait
         if (nowWall < t.due - AlarmScheduler.EARLY_TOLERANCE_MS) {
             AlarmLog.d(ctx, "FIRE_RX", "key=" + key + " early-rearm deltaMs=" + (t.due - nowWall));
-            AlarmScheduler.registerAlarm(ctx, t, nowWall, nowElapsed);
+            if (AlarmScheduler.refreshRegistration(ctx, t, nowWall, nowElapsed)) Store.saveTicketBook(ctx, book);
             return;
         }
 
@@ -132,10 +134,8 @@ public class AlarmReceiver extends BroadcastReceiver {
         if (delayMs >= AlarmScheduler.LATE_WINDOW_MS) {
             AlarmLog.d(ctx, "FIRE_RX", "key=" + key + " late-missed delayMs=" + delayMs);
             book.pending.remove(key);
+            if (!t.nap) book.recordOutcome(a, t.date, "missed");
             Store.saveTicketBook(ctx, book);
-            if (!t.nap) {
-                Store.recordReceipt(ctx, a.id, t.date, "missed", a.scheduleVersion);
-            }
             AlarmScheduler.reconcile(ctx, false);
             return;
         }
@@ -146,18 +146,10 @@ public class AlarmReceiver extends BroadcastReceiver {
                 + " due=" + AlarmLog.formatWall(t.due, zone)
                 + " delayMs=" + delayMs
                 + " nap=" + t.nap);
-        book.pending.remove(key);
-        t.started = nowWall;
-        t.label = a.label;
-        t.tone = a.tone;
-        t.volume = a.volume;
-        t.delay = a.snooze;
-        t.vibrating = a.vibrate;
-        book.active.put(t.token, t);
-        Store.saveTicketBook(ctx, book);
-
-        if (!t.nap) {
-            Store.recordReceipt(ctx, a.id, t.date, "fired", a.scheduleVersion);
+        book.activate(t, a, nowWall);
+        if (!Store.saveTicketBook(ctx, book)) {
+            AlarmLog.d(ctx, "FIRE_RX", "key=" + key + " failed to persist activation");
+            return;
         }
 
         // Reconcile next alarms without disturbing other registered alarms
