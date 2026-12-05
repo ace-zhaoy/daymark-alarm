@@ -34,7 +34,6 @@ import hk.daymark.clock.model.State;
 public class CalendarTab {
     private String scopeAlarmId = null; // null = all alarms
     private YearMonth displayedMonth = YearMonth.now();
-    private int savedScrollY = 0;
     private MonthPagerView activePager = null;
 
     public View build(NavHost host) {
@@ -112,7 +111,6 @@ public class CalendarTab {
 
             @Override
             public void onDateClicked(LocalDate date) {
-                savedScrollY = sv.getScrollY();
                 host.openDayDetail(date, scopeAlarmId);
             }
 
@@ -153,20 +151,11 @@ public class CalendarTab {
             }
             Ui.addCardRow(ctx, listCard, 0,
                     Ui.formatMonthDayWeekday(ctx, d), lines.toString(),
-                    null, true, v -> {
-                        savedScrollY = sv.getScrollY();
-                        host.openDayDetail(d, scopeAlarmId);
-                    });
+                    null, true, v -> host.openDayDetail(d, scopeAlarmId));
         }
         agendaPad.addView(listCard);
         outer.addView(agendaPad);
 
-        // Restore scroll position when returning from DayDetail
-        if (savedScrollY > 0) {
-            final int targetY = savedScrollY;
-            sv.post(() -> sv.scrollTo(0, targetY));
-        }
-        sv.getViewTreeObserver().addOnScrollChangedListener(() -> savedScrollY = sv.getScrollY());
         return sv;
     }
 
@@ -369,13 +358,14 @@ public class CalendarTab {
 
             root.addView(sv);
 
-            TextView applyBtn = Ui.primaryButton(ctx, ctx.getString(R.string.apply_day), canApply, v -> apply(state));
+            TextView applyBtn = Ui.primaryButton(ctx, ctx.getString(R.string.apply_day), canApply, v -> apply());
             root.addView(Ui.bottomActionBar(ctx, applyBtn));
             return root;
         }
 
-        private void apply(State state) {
+        private void apply() {
             if (chosenAction == null) return;
+            State state = host.state();
             String dk = date.toString();
             boolean changed = false;
             for (Alarm a : state.alarms) {

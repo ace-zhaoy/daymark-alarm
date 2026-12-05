@@ -201,9 +201,12 @@ public final class HolidaysTab {
                 Ui.addSwitchRow(ctx, folCard,
                         ctx.getString(R.string.follow_official), ctx.getString(R.string.network_period),
                         hk.follow, ctx.getString(R.string.follow_official), (btn, checked) -> {
-                            hk.follow = checked;
-                            host.saveAndReconcile();
-                            RefreshJob.scheduleAll(ctx);
+                            Source liveHk = host.state().sources.get(Source.HK_ID);
+                            if (liveHk != null) {
+                                liveHk.follow = checked;
+                                host.saveAndReconcile();
+                                RefreshJob.scheduleAll(ctx);
+                            }
                         });
                 col.addView(folCard);
             }
@@ -369,10 +372,11 @@ public final class HolidaysTab {
                 col.addView(Ui.sectionHeader(ctx, ctx.getString(R.string.applies), null, null));
                 LinearLayout alCard = Ui.cardGroup(ctx);
                 for (Alarm a : sorted) {
+                    final String alarmId = a.id;
                     Ui.addSwitchRow(ctx, alCard, Ui.alarmLabel(ctx, a),
                             Ui.formatTime(ctx, a.hour, a.minute),
                             a.usesShared(), Ui.alarmLabel(ctx, a), (btn, checked) -> {
-                                Alarm live = state.findAlarm(a.id);
+                                Alarm live = host.state().findAlarm(alarmId);
                                 if (live != null) {
                                     if (checked) live.sources.add(Source.SHARED_ID);
                                     else live.sources.remove(Source.SHARED_ID);

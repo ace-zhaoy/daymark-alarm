@@ -22,6 +22,10 @@ public interface NavHost {
 
     void saveAndReconcile();
 
+    default void saveAndReconcileKeepingAnchor(Object anchorTag) {
+        saveAndReconcile();
+    }
+
     void refreshUi();
 
     void switchTab(int tabIndex);

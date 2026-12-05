@@ -34,6 +34,10 @@ public final class AlarmsTab {
     private AlarmsTab() {
     }
 
+    public static String alarmCardAnchorTag(String alarmId) {
+        return "alarm_card:" + alarmId;
+    }
+
     public static View build(NavHost host) {
         Context ctx = host.activity();
         State state = host.state();
@@ -390,6 +394,9 @@ public final class AlarmsTab {
     private static View buildAlarmCard(NavHost host, Context ctx, State state, TicketBook book,
                                        Alarm alarm, Instant now, ZoneId zone) {
         LinearLayout card = Ui.cardGroup(ctx);
+        final String alarmId = alarm.id;
+        final String anchorTag = alarmCardAnchorTag(alarmId);
+        card.setTag(anchorTag);
 
         // Upper section: clickable left (time + label + schedule) & right Switch
         LinearLayout top = new LinearLayout(ctx);
@@ -433,11 +440,11 @@ public final class AlarmsTab {
         sw.setChecked(alarm.enabled);
         sw.setContentDescription(ctx.getString(R.string.enabled) + " " + Ui.alarmLabel(ctx, alarm));
         sw.setOnCheckedChangeListener((btn, checked) -> {
-            Alarm live = state.findAlarm(alarm.id);
+            Alarm live = host.state().findAlarm(alarmId);
             if (live != null && live.enabled != checked) {
                 live.enabled = checked;
                 live.scheduleVersion++;
-                host.saveAndReconcile();
+                host.saveAndReconcileKeepingAnchor(anchorTag);
             }
         });
         top.addView(sw);
@@ -498,11 +505,11 @@ public final class AlarmsTab {
             undoBtn.setClickable(true);
             undoBtn.setFocusable(true);
             undoBtn.setOnClickListener(v -> {
-                Alarm live = state.findAlarm(alarm.id);
+                Alarm live = host.state().findAlarm(alarmId);
                 TicketBook curBook = Store.loadTicketBook(ctx);
                 if (live != null && DateRules.undoSkip(live, curBook, Instant.now(), ZoneId.systemDefault())) {
                     Store.saveTicketBook(ctx, curBook);
-                    host.saveAndReconcile();
+                    host.saveAndReconcileKeepingAnchor(anchorTag);
                 }
             });
             bottom.addView(undoBtn);
@@ -512,11 +519,12 @@ public final class AlarmsTab {
             skipBtn.setClickable(true);
             skipBtn.setFocusable(true);
             skipBtn.setOnClickListener(v -> {
-                Alarm live = state.findAlarm(alarm.id);
+                State curState = host.state();
+                Alarm live = curState.findAlarm(alarmId);
                 TicketBook curBook = Store.loadTicketBook(ctx);
-                if (live != null && DateRules.skipNext(live, state, curBook, Instant.now(), ZoneId.systemDefault())) {
+                if (live != null && DateRules.skipNext(live, curState, curBook, Instant.now(), ZoneId.systemDefault())) {
                     Store.saveTicketBook(ctx, curBook);
-                    host.saveAndReconcile();
+                    host.saveAndReconcileKeepingAnchor(anchorTag);
                 }
             });
             bottom.addView(skipBtn);

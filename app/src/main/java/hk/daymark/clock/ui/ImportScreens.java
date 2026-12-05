@@ -916,9 +916,12 @@ public final class ImportScreens {
                         : (PhoneCalendarReader.hasPermission(ctx) ? ctx.getString(R.string.phone_hint) : ctx.getString(R.string.paused));
                 Ui.addSwitchRow(ctx, folCard, ctx.getString(R.string.follow), folSub,
                         src.follow, ctx.getString(R.string.follow), (b, checked) -> {
-                            src.follow = checked;
-                            host.saveAndReconcile();
-                            RefreshJob.scheduleAll(ctx);
+                            Source liveSrc = host.state().sources.get(sourceId);
+                            if (liveSrc != null) {
+                                liveSrc.follow = checked;
+                                host.saveAndReconcile();
+                                RefreshJob.scheduleAll(ctx);
+                            }
                         });
                 col.addView(folCard);
             }
@@ -954,13 +957,14 @@ public final class ImportScreens {
             } else {
                 LinearLayout alCard = Ui.cardGroup(ctx);
                 for (Alarm a : sorted) {
+                    final String alarmId = a.id;
                     Ui.addSwitchRow(ctx, alCard, Ui.alarmLabel(ctx, a),
                             Ui.formatTime(ctx, a.hour, a.minute),
-                            a.sources.contains(src.id), Ui.alarmLabel(ctx, a), (btn, checked) -> {
-                                Alarm live = state.findAlarm(a.id);
+                            a.sources.contains(sourceId), Ui.alarmLabel(ctx, a), (btn, checked) -> {
+                                Alarm live = host.state().findAlarm(alarmId);
                                 if (live != null) {
-                                    if (checked) live.sources.add(src.id);
-                                    else live.sources.remove(src.id);
+                                    if (checked) live.sources.add(sourceId);
+                                    else live.sources.remove(sourceId);
                                     live.scheduleVersion++;
                                     host.saveAndReconcile();
                                 }
@@ -1039,24 +1043,30 @@ public final class ImportScreens {
                             body, LocalDate.parse(f), LocalDate.parse(t), ZoneId.systemDefault());
                     host.activity().runOnUiThread(() -> {
                         loading = false;
-                        ImportDiff diff = ImportDiff.compare(src, f, t, parsed);
+                        State curState = host.state();
+                        Source liveSrc = curState.sources.get(sourceId);
+                        if (liveSrc == null) {
+                            host.refreshUi();
+                            return;
+                        }
+                        ImportDiff diff = ImportDiff.compare(liveSrc, f, t, parsed);
                         if (diff.hadOldInRange && parsed.isEmpty()) {
-                            src.error = ctx.getString(R.string.error_empty);
+                            liveSrc.error = ctx.getString(R.string.error_empty);
                             host.saveAndReconcile();
                             return;
                         }
                         NavHost.ImportDraft d = new NavHost.ImportDraft();
-                        d.existingSourceId = src.id;
+                        d.existingSourceId = liveSrc.id;
                         d.expectedPrevUpdated = prevUpd;
-                        d.kind = src.kind;
-                        d.title = src.title;
-                        d.location = src.location;
+                        d.kind = liveSrc.kind;
+                        d.title = liveSrc.title;
+                        d.location = liveSrc.location;
                         d.identity = "";
                         d.from = f;
                         d.to = t;
-                        d.follow = src.follow;
+                        d.follow = liveSrc.follow;
                         d.parsedDays = parsed;
-                        d.selectedAlarmIds = initialAlarmSelection(host.state(), src, null);
+                        d.selectedAlarmIds = initialAlarmSelection(curState, liveSrc, null);
                         d.popCountOnApply = 2; // pop preview + old detail, reopen refreshed detail
                         host.openImportPreview(d);
                     });
@@ -1064,20 +1074,35 @@ public final class ImportScreens {
                     String err = RefreshJob.formatFetchError(ctx, fe);
                     host.activity().runOnUiThread(() -> {
                         loading = false;
-                        src.error = err;
-                        host.saveAndReconcile();
+                        Source liveSrc = host.state().sources.get(sourceId);
+                        if (liveSrc != null) {
+                            liveSrc.error = err;
+                            host.saveAndReconcile();
+                        } else {
+                            host.refreshUi();
+                        }
                     });
                 } catch (IcsParser.ParseException pe) {
                     host.activity().runOnUiThread(() -> {
                         loading = false;
-                        src.error = ctx.getString(R.string.error_format);
-                        host.saveAndReconcile();
+                        Source liveSrc = host.state().sources.get(sourceId);
+                        if (liveSrc != null) {
+                            liveSrc.error = ctx.getString(R.string.error_format);
+                            host.saveAndReconcile();
+                        } else {
+                            host.refreshUi();
+                        }
                     });
                 } catch (Exception e) {
                     host.activity().runOnUiThread(() -> {
                         loading = false;
-                        src.error = ctx.getString(R.string.error_read);
-                        host.saveAndReconcile();
+                        Source liveSrc = host.state().sources.get(sourceId);
+                        if (liveSrc != null) {
+                            liveSrc.error = ctx.getString(R.string.error_read);
+                            host.saveAndReconcile();
+                        } else {
+                            host.refreshUi();
+                        }
                     });
                 }
             });
@@ -1089,29 +1114,35 @@ public final class ImportScreens {
                 host.requestCalendarPermission(host::refreshUi);
                 return;
             }
-            String f = !src.from.isEmpty() ? src.from : defaultFrom();
-            String t = !src.to.isEmpty() ? src.to : defaultTo();
+            State curState = host.state();
+            Source liveSrc = curState.sources.get(sourceId);
+            if (liveSrc == null) {
+                host.refreshUi();
+                return;
+            }
+            String f = !liveSrc.from.isEmpty() ? liveSrc.from : defaultFrom();
+            String t = !liveSrc.to.isEmpty() ? liveSrc.to : defaultTo();
             PhoneCalendarReader.ReadResult res = PhoneCalendarReader.readCalendarDays(
-                    ctx, src.location, src.identity, LocalDate.parse(f), LocalDate.parse(t));
+                    ctx, liveSrc.location, liveSrc.identity, LocalDate.parse(f), LocalDate.parse(t));
             if (!res.ok) {
-                src.error = "permission".equals(res.errorKind)
+                liveSrc.error = "permission".equals(res.errorKind)
                         ? ctx.getString(R.string.paused)
                         : ("missing".equals(res.errorKind) ? ctx.getString(R.string.error_calendar_missing) : ctx.getString(R.string.error_read));
                 host.saveAndReconcile();
                 return;
             }
             NavHost.ImportDraft d = new NavHost.ImportDraft();
-            d.existingSourceId = src.id;
-            d.expectedPrevUpdated = src.updated;
-            d.kind = src.kind;
-            d.title = src.title;
-            d.location = src.location;
-            d.identity = src.identity;
+            d.existingSourceId = liveSrc.id;
+            d.expectedPrevUpdated = liveSrc.updated;
+            d.kind = liveSrc.kind;
+            d.title = liveSrc.title;
+            d.location = liveSrc.location;
+            d.identity = liveSrc.identity;
             d.from = f;
             d.to = t;
-            d.follow = src.follow;
+            d.follow = liveSrc.follow;
             d.parsedDays = res.days;
-            d.selectedAlarmIds = initialAlarmSelection(host.state(), src, null);
+            d.selectedAlarmIds = initialAlarmSelection(curState, liveSrc, null);
             d.popCountOnApply = 2;
             host.openImportPreview(d);
         }

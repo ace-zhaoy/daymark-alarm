@@ -15,6 +15,8 @@ import android.text.format.DateFormat;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -43,6 +45,7 @@ import hk.daymark.clock.ui.CalendarTab;
 import hk.daymark.clock.ui.HolidaysTab;
 import hk.daymark.clock.ui.ImportScreens;
 import hk.daymark.clock.ui.NavHost;
+import hk.daymark.clock.ui.ScrollRestoreMath;
 import hk.daymark.clock.ui.SettingsTab;
 import hk.daymark.clock.ui.Ui;
 
@@ -58,8 +61,18 @@ public class MainActivity extends Activity implements NavHost {
     private State state;
     private int currentTab = 0;
 
+    private static final class ScreenEntry {
+        final Screen screen;
+        int scrollY;
+
+        ScreenEntry(Screen screen) {
+            this.screen = screen;
+        }
+    }
+
     private final CalendarTab calendarTab = new CalendarTab();
-    private final Deque<Screen> backStack = new ArrayDeque<>();
+    private final Deque<ScreenEntry> backStack = new ArrayDeque<>();
+    private final int[] tabScrollY = new int[4];
 
     private String lastRootSignature = null;
     private int lastBottomNavTab = -1;
@@ -82,27 +95,23 @@ public class MainActivity extends Activity implements NavHost {
                     if (sig.equals(lastRootSignature)) {
                         return;
                     }
-                    state = fresh;
                     if (currentTab == 1 && calendarTab.isInteracting()) {
                         pendingCalendarTickRefresh = true;
                         calendarTab.runWhenIdle(() -> {
                             if (pendingCalendarTickRefresh && backStack.isEmpty() && currentTab == 1) {
                                 pendingCalendarTickRefresh = false;
                                 state = Store.loadState(MainActivity.this);
-                                renderRootPreservingScroll();
+                                renderPreservingScroll(null);
                             }
                         });
                     } else {
-                        renderRootPreservingScroll();
+                        state = fresh;
+                        renderPreservingScroll(null);
                     }
                 }
             } else if (AlarmScheduler.ACTION_ACTIVE_CHANGED.equals(act)) {
                 state = Store.loadState(MainActivity.this);
-                if (backStack.isEmpty()) {
-                    renderRootPreservingScroll();
-                } else {
-                    render();
-                }
+                renderPreservingScroll(null);
             }
         }
     };
@@ -164,16 +173,18 @@ public class MainActivity extends Activity implements NavHost {
     @Override
     protected void onResume() {
         super.onResume();
-        state = Store.loadState(this);
         AlarmScheduler.reconcile(this, false);
         AppUpdater.resumePendingInstallIfAllowed(this);
+        State fresh = Store.loadState(this);
         if (!backStack.isEmpty()) {
-            backStack.peek().onResume();
-            render();
+            state = fresh;
+            backStack.peek().screen.onResume();
+            renderPreservingScroll(null);
         } else {
-            String sig = computeRootSignature(currentTab, state);
+            String sig = computeRootSignature(currentTab, fresh);
             if (!sig.equals(lastRootSignature)) {
-                renderRootPreservingScroll();
+                state = fresh;
+                renderPreservingScroll(null);
             }
         }
     }
@@ -181,7 +192,7 @@ public class MainActivity extends Activity implements NavHost {
     @Override
     protected void onPause() {
         if (!backStack.isEmpty()) {
-            backStack.peek().onPause();
+            backStack.peek().screen.onPause();
         }
         super.onPause();
     }
@@ -204,7 +215,7 @@ public class MainActivity extends Activity implements NavHost {
     @Override
     public void onBackPressed() {
         if (!backStack.isEmpty()) {
-            Screen top = backStack.peek();
+            Screen top = backStack.peek().screen;
             if (top != null && top.onBackPressed()) {
                 return;
             }
@@ -228,6 +239,11 @@ public class MainActivity extends Activity implements NavHost {
                 Instant.now(),
                 ZoneId.systemDefault()
         );
+        if (tab == 0) {
+            return base + "|"
+                    + AlarmScheduler.canScheduleExact(this) + "|"
+                    + AlarmScheduler.checkLockDisplay(this).name();
+        }
         if (tab == 3) {
             return base + "|"
                     + AlarmScheduler.canScheduleExact(this) + "|"
@@ -239,18 +255,106 @@ public class MainActivity extends Activity implements NavHost {
         return base;
     }
 
-    private void renderRootPreservingScroll() {
-        int prevScrollY = 0;
-        if (pageHost.getChildCount() > 0 && pageHost.getChildAt(0) instanceof ScrollView) {
-            prevScrollY = pageHost.getChildAt(0).getScrollY();
+    private static ScrollView findScrollView(View root) {
+        if (root == null) return null;
+        if (root instanceof ScrollView) return (ScrollView) root;
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                ScrollView found = findScrollView(vg.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static View findViewByAnchorTag(View root, Object anchorTag) {
+        if (root == null || anchorTag == null) return null;
+        return root.findViewWithTag(anchorTag);
+    }
+
+    private static int viewTopRelativeToContent(View target, ScrollView sv) {
+        int top = 0;
+        View content = sv.getChildCount() > 0 ? sv.getChildAt(0) : sv;
+        View cur = target;
+        while (cur != null && cur != content && cur != sv) {
+            top += cur.getTop();
+            ViewParent p = cur.getParent();
+            cur = (p instanceof View) ? (View) p : null;
+        }
+        return top;
+    }
+
+    private int currentPageScrollY() {
+        if (pageHost.getChildCount() == 0) return 0;
+        ScrollView sv = findScrollView(pageHost.getChildAt(0));
+        return sv != null ? Math.max(0, sv.getScrollY()) : 0;
+    }
+
+    private void captureCurrentScrollY() {
+        int y = currentPageScrollY();
+        if (!backStack.isEmpty()) {
+            backStack.peek().scrollY = y;
+        } else if (currentTab >= 0 && currentTab < tabScrollY.length) {
+            tabScrollY[currentTab] = y;
+        }
+    }
+
+    private void applyScrollBeforeDraw(int fallbackScrollY, Object anchorTag, Integer oldAnchorOffset) {
+        if (pageHost.getChildCount() == 0) return;
+        final ScrollView sv = findScrollView(pageHost.getChildAt(0));
+        if (sv == null) return;
+        if (fallbackScrollY <= 0 && oldAnchorOffset == null) return;
+
+        final boolean isRoot = backStack.isEmpty();
+        final int capturedTab = currentTab;
+        final ScreenEntry capturedEntry = isRoot ? null : backStack.peek();
+
+        sv.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                ViewTreeObserver vto = sv.getViewTreeObserver();
+                if (vto.isAlive()) {
+                    vto.removeOnPreDrawListener(this);
+                }
+                int contentH = sv.getChildCount() > 0 ? sv.getChildAt(0).getHeight() : 0;
+                int viewportH = sv.getHeight();
+                int targetY;
+                if (anchorTag != null && oldAnchorOffset != null) {
+                    View newAnchor = findViewByAnchorTag(sv, anchorTag);
+                    if (newAnchor != null) {
+                        int newTop = viewTopRelativeToContent(newAnchor, sv);
+                        targetY = ScrollRestoreMath.clampScrollY(newTop - oldAnchorOffset, contentH, viewportH);
+                    } else {
+                        targetY = ScrollRestoreMath.computeFallbackScrollY(fallbackScrollY, contentH, viewportH);
+                    }
+                } else {
+                    targetY = ScrollRestoreMath.computeFallbackScrollY(fallbackScrollY, contentH, viewportH);
+                }
+                sv.scrollTo(0, targetY);
+                if (isRoot && capturedTab >= 0 && capturedTab < tabScrollY.length) {
+                    tabScrollY[capturedTab] = targetY;
+                } else if (!isRoot && capturedEntry != null) {
+                    capturedEntry.scrollY = targetY;
+                }
+                return true;
+            }
+        });
+    }
+
+    private void renderPreservingScroll(Object anchorTag) {
+        int prevScrollY = currentPageScrollY();
+        captureCurrentScrollY();
+        Integer oldAnchorOffset = null;
+        if (prevScrollY > 0 && anchorTag != null && pageHost.getChildCount() > 0) {
+            ScrollView oldSv = findScrollView(pageHost.getChildAt(0));
+            View oldAnchor = oldSv != null ? findViewByAnchorTag(oldSv, anchorTag) : null;
+            if (oldAnchor != null) {
+                oldAnchorOffset = viewTopRelativeToContent(oldAnchor, oldSv) - prevScrollY;
+            }
         }
         render();
-        if (currentTab != 1 && prevScrollY > 0 && pageHost.getChildCount() > 0
-                && pageHost.getChildAt(0) instanceof ScrollView) {
-            final int y = prevScrollY;
-            final ScrollView sv = (ScrollView) pageHost.getChildAt(0);
-            sv.post(() -> sv.scrollTo(0, y));
-        }
+        applyScrollBeforeDraw(prevScrollY, anchorTag, oldAnchorOffset);
     }
 
     private void ensureBottomNav() {
@@ -265,7 +369,7 @@ public class MainActivity extends Activity implements NavHost {
         if (!backStack.isEmpty()) {
             lastRootSignature = null;
             bottomNav.setVisibility(View.GONE);
-            View v = backStack.peek().buildView();
+            View v = backStack.peek().screen.buildView();
             pageHost.addView(v, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         } else {
@@ -368,65 +472,87 @@ public class MainActivity extends Activity implements NavHost {
 
     @Override
     public void saveAndReconcile() {
+        saveAndReconcileKeepingAnchor(null);
+    }
+
+    @Override
+    public void saveAndReconcileKeepingAnchor(Object anchorTag) {
         Store.saveState(this, state());
+        long verBefore = Store.getStateVersion(this);
         AlarmScheduler.reconcile(this, false);
+        if (Store.getStateVersion(this) != verBefore) {
+            state = Store.loadState(this);
+        }
         lastRootSignature = null;
-        render();
+        renderPreservingScroll(anchorTag);
     }
 
     @Override
     public void refreshUi() {
         lastRootSignature = null;
-        if (backStack.isEmpty()) {
-            renderRootPreservingScroll();
-        } else {
-            render();
-        }
+        renderPreservingScroll(null);
     }
 
     @Override
     public void switchTab(int tabIndex) {
+        if (backStack.isEmpty() && tabIndex == currentTab) {
+            if (pageHost.getChildCount() > 0) {
+                ScrollView sv = findScrollView(pageHost.getChildAt(0));
+                if (sv != null && sv.getScrollY() > 0) {
+                    sv.smoothScrollTo(0, 0);
+                }
+            }
+            if (tabIndex >= 0 && tabIndex < tabScrollY.length) {
+                tabScrollY[tabIndex] = 0;
+            }
+            return;
+        }
+        if (backStack.isEmpty()) {
+            captureCurrentScrollY();
+        }
         currentTab = tabIndex;
         pendingCalendarTickRefresh = false;
         lastRootSignature = null;
         while (!backStack.isEmpty()) {
-            Screen s = backStack.pop();
-            s.onPause();
+            ScreenEntry entry = backStack.pop();
+            entry.screen.onPause();
         }
         render();
+        int targetY = (tabIndex >= 0 && tabIndex < tabScrollY.length) ? tabScrollY[tabIndex] : 0;
+        applyScrollBeforeDraw(targetY, null, null);
     }
 
     @Override
     public void pushScreen(Screen screen) {
+        captureCurrentScrollY();
         if (!backStack.isEmpty()) {
-            backStack.peek().onPause();
+            backStack.peek().screen.onPause();
         }
-        backStack.push(screen);
+        backStack.push(new ScreenEntry(screen));
         render();
     }
 
     @Override
     public void popScreen() {
-        if (!backStack.isEmpty()) {
-            Screen s = backStack.pop();
-            s.onPause();
-        }
-        if (!backStack.isEmpty()) {
-            backStack.peek().onResume();
-        }
-        render();
+        popScreens(1);
     }
 
     @Override
     public void popScreens(int count) {
         for (int i = 0; i < count && !backStack.isEmpty(); i++) {
-            Screen s = backStack.pop();
-            s.onPause();
+            ScreenEntry entry = backStack.pop();
+            entry.screen.onPause();
         }
+        int targetY;
         if (!backStack.isEmpty()) {
-            backStack.peek().onResume();
+            ScreenEntry top = backStack.peek();
+            top.screen.onResume();
+            targetY = top.scrollY;
+        } else {
+            targetY = (currentTab >= 0 && currentTab < tabScrollY.length) ? tabScrollY[currentTab] : 0;
         }
         render();
+        applyScrollBeforeDraw(targetY, null, null);
     }
 
     @Override
@@ -574,7 +700,7 @@ public class MainActivity extends Activity implements NavHost {
             pendingCalPermCb = null;
             if (cb != null) cb.run();
         } else if (requestCode == REQ_PERM_NOTIF) {
-            render();
+            renderPreservingScroll(null);
         }
     }
 }
