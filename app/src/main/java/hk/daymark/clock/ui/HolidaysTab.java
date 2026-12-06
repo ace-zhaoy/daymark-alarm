@@ -16,20 +16,28 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.time.LocalDate;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 
 import hk.daymark.clock.R;
 import hk.daymark.clock.RefreshJob;
 import hk.daymark.clock.data.Prefs;
+import hk.daymark.clock.data.Store;
 import hk.daymark.clock.logic.HkOfficial;
+import hk.daymark.clock.logic.LeaveImpact;
 import hk.daymark.clock.logic.WorkdayMatcher;
 import hk.daymark.clock.model.Alarm;
 import hk.daymark.clock.model.Leave;
 import hk.daymark.clock.model.Source;
 import hk.daymark.clock.model.State;
+import hk.daymark.clock.model.TicketBook;
 
 /**
  * Holidays tab (18-假期与休假), Hong Kong Official Detail (19-香港官方清单),
@@ -409,12 +417,23 @@ public final class HolidaysTab {
         private String toDate;
         private String reason;
         private boolean saveToShared;
+        private final Leave draftScope;
+        private static final ExecutorService PREVIEWS = Executors.newSingleThreadExecutor();
+        private Future<?> previewTask;
+        private int previewGeneration;
+        private LeaveImpact impact;
+        private String savedSummary;
 
         public EditLeaveScreen(NavHost host, Leave existing, Alarm contextAlarm, Runnable onSaved) {
             this.host = host;
             this.existing = existing;
             this.contextAlarm = contextAlarm;
             this.onSaved = onSaved;
+            draftScope = existing != null ? existing.copy() : new Leave();
+            if (draftScope.alarmChoices == null) draftScope.alarmChoices = new LinkedHashMap<>();
+            if (existing == null && contextAlarm != null && !contextAlarm.usesShared()) {
+                draftScope.alarmChoices.put(contextAlarm.id, true);
+            }
             String today = LocalDate.now().toString();
             if (existing != null) {
                 this.fromDate = existing.from;
@@ -432,6 +451,8 @@ public final class HolidaysTab {
         @Override
         public View buildView() {
             Context ctx = host.activity();
+            cancelPreview();
+            if (savedSummary != null) return confirmation(ctx);
             LinearLayout root = new LinearLayout(ctx);
             root.setOrientation(LinearLayout.VERTICAL);
             root.setBackgroundColor(Ui.PAPER);
@@ -516,17 +537,32 @@ public final class HolidaysTab {
                 col.addView(scopeCard);
             }
 
-            // Leave preview panel
-            String previewStr = fromDate + " — " + toDate;
-            if (reason != null && !reason.trim().isEmpty()) {
-                previewStr = previewStr + " · " + reason.trim();
+            State current = host.state();
+            if (saveToShared) {
+                col.addView(Ui.fieldLabel(ctx, ctx.getString(R.string.leave_targets)));
+                LinearLayout choices = Ui.cardGroup(ctx);
+                List<Alarm> alarms = current.sortedAlarms();
+                if (contextAlarm != null) {
+                    alarms.removeIf(a -> a.id.equals(contextAlarm.id));
+                    alarms.add(contextAlarm);
+                }
+                for (Alarm a : alarms) {
+                    final String id = a.id;
+                    Ui.addCheckRow(ctx, choices, Ui.alarmLabel(ctx, a),
+                            a.enabled ? Ui.formatTime(ctx, a.hour, a.minute) : ctx.getString(R.string.closed),
+                            draftScope.appliesTo(a), a.enabled, (b, checked) -> {
+                                Alarm live = contextAlarm != null && contextAlarm.id.equals(id) ? contextAlarm : host.state().findAlarm(id);
+                                if (live == null) return;
+                                if (checked == live.usesShared()) draftScope.alarmChoices.remove(id);
+                                else draftScope.alarmChoices.put(id, checked);
+                                host.refreshUi();
+                            });
+                }
+                col.addView(choices);
+                col.addView(Ui.text(ctx, ctx.getString(R.string.leave_targets_hint), 12, Ui.MUTED, Ui.TF_REGULAR));
             }
-            LinearLayout prev = Ui.noticePanel(ctx, false, ctx.getString(R.string.leave_preview), previewStr);
-            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            plp.topMargin = Ui.dp(ctx, 10);
-            prev.setLayoutParams(plp);
-            col.addView(prev);
+            LinearLayout preview = new LinearLayout(ctx);
+            col.addView(preview);
 
             // Delete button if editing existing leave
             if (existing != null) {
@@ -540,7 +576,76 @@ public final class HolidaysTab {
             root.addView(sv);
 
             TextView saveBtn = Ui.primaryButton(ctx, ctx.getString(R.string.save_leave), true, v -> saveLeave());
+            saveBtn.setEnabled(false);
             root.addView(Ui.bottomActionBar(ctx, saveBtn));
+            requestPreview(ctx, current, preview, saveBtn);
+            return root;
+        }
+
+        private void cancelPreview() {
+            previewGeneration++;
+            if (previewTask != null) previewTask.cancel(true);
+            impact = null;
+        }
+
+        @Override public void onPause() {
+            cancelPreview();
+        }
+
+        private void requestPreview(Context ctx, State current, LinearLayout preview, TextView saveBtn) {
+            boolean valid = fromDate.compareTo(toDate) <= 0;
+            preview.addView(Ui.noticePanel(ctx, !valid, ctx.getString(R.string.leave_preview),
+                    ctx.getString(valid ? R.string.calculating_impact : R.string.invalid_range)));
+            if (!valid) return;
+            final int generation = previewGeneration;
+            Leave scope = draftScope.copy();
+            scope.from = fromDate;
+            scope.to = toDate;
+            boolean shared = saveToShared;
+            State snapshot = current.copy();
+            TicketBook tickets = Store.loadTicketBook(ctx);
+            Alarm editor = contextAlarm == null ? null : contextAlarm.copy();
+            previewTask = PREVIEWS.submit(() -> {
+                LeaveImpact result = LeaveImpact.calculate(snapshot, tickets, scope, editor, shared, Instant.now(), ZoneId.systemDefault());
+                host.activity().runOnUiThread(() -> {
+                    if (generation != previewGeneration) return;
+                    impact = result;
+                    preview.removeAllViews();
+                    preview.addView(Ui.noticePanel(ctx, result.total == 0, ctx.getString(R.string.leave_preview), impactText(ctx, result)));
+                    saveBtn.setText(shared && result.total == 0 ? R.string.register_leave_only : R.string.save_leave);
+                    saveBtn.setEnabled(true);
+                });
+            });
+        }
+
+        private String impactText(Context ctx, LeaveImpact result) {
+            StringBuilder text = new StringBuilder(result.total == 0 ? ctx.getString(R.string.leave_no_impact)
+                    : ctx.getString(R.string.leave_total, result.total));
+            for (LeaveImpact.Row row : result.rows) {
+                String label = Ui.alarmLabel(ctx, row.alarm);
+                if (row.skipped > 0) {
+                    text.append("\n").append(ctx.getString(R.string.leave_skips_alarm, label, row.skipped));
+                    if (row.recovery != null) {
+                        text.append(" · ").append(ctx.getString(R.string.resumes_at, Ui.formatMonthDayWeekday(ctx, row.recovery.date),
+                                Ui.formatTime(ctx, row.recovery.trigger.getHour(), row.recovery.trigger.getMinute())));
+                    }
+                }
+                if (row.ringing > 0) text.append("\n").append(ctx.getString(R.string.leave_keeps_alarm, label, row.ringing));
+            }
+            return text.toString();
+        }
+
+        private View confirmation(Context ctx) {
+            LinearLayout root = new LinearLayout(ctx);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setBackgroundColor(Ui.PAPER);
+            root.addView(Ui.subPageBar(ctx, ctx.getString(R.string.shared), host::popScreen, 0, null, null));
+            ScrollView scroll = new ScrollView(ctx);
+            root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            LinearLayout col = Ui.contentColumn(ctx);
+            scroll.addView(col);
+            col.addView(Ui.noticePanel(ctx, false, ctx.getString(R.string.leave_saved), fromDate + " — " + toDate + "\n" + savedSummary));
+            root.addView(Ui.bottomActionBar(ctx, Ui.primaryButton(ctx, ctx.getString(R.string.view_five), true, v -> host.switchTab(0))));
             return root;
         }
 
@@ -579,18 +684,23 @@ public final class HolidaysTab {
             String trimmedReason = reason != null ? reason.trim() : "";
             if (saveToShared) {
                 State st = host.state();
+                Leave target;
                 if (existing != null) {
-                    if (!st.updateSharedLeave(existing.id, fromDate, toDate, trimmedReason)) {
+                    target = st.findSharedLeave(existing.id);
+                    if (target == null) {
                         host.showToast(ctx.getString(R.string.leave_gone));
                         host.popScreen();
                         return;
                     }
                 } else {
-                    st.shared.add(new Leave(null, fromDate, toDate, trimmedReason));
+                    target = new Leave(draftScope.id, fromDate, toDate, trimmedReason);
+                    st.shared.add(target);
                 }
-                if (contextAlarm != null) {
-                    contextAlarm.sources.add(Source.SHARED_ID);
-                }
+                target.from = fromDate;
+                target.to = toDate;
+                target.name = trimmedReason;
+                target.alarmChoices = new LinkedHashMap<>(draftScope.alarmChoices);
+                if (contextAlarm == null && impact != null) savedSummary = impactText(ctx, impact);
                 host.saveAndReconcile();
             } else if (contextAlarm != null) {
                 if (existing != null) {
@@ -602,7 +712,7 @@ public final class HolidaysTab {
                 }
             }
             if (onSaved != null) onSaved.run();
-            host.popScreen();
+            if (savedSummary == null) host.popScreen();
         }
 
         private void deleteLeave() {

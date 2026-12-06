@@ -27,6 +27,8 @@ public class Alarm {
     public Set<String> sources;
     public List<Leave> leaves;
     public Map<String, Boolean> overrides;
+    /** Local minute of day for a single occurrence of a repeating alarm. */
+    public Map<String, Integer> occurrenceTimes;
     public Map<String, String> history;
     public int scheduleVersion;
     public Set<String> rearmedDates;
@@ -48,6 +50,7 @@ public class Alarm {
         this.sources = new LinkedHashSet<>();
         this.leaves = new ArrayList<>();
         this.overrides = new TreeMap<>();
+        this.occurrenceTimes = new TreeMap<>();
         this.history = new TreeMap<>();
         this.scheduleVersion = 0;
         this.rearmedDates = new LinkedHashSet<>();
@@ -64,6 +67,7 @@ public class Alarm {
         if (leaves == null) leaves = new ArrayList<>();
         if (overrides == null) overrides = new TreeMap<>();
         else if (!(overrides instanceof TreeMap)) overrides = new TreeMap<>(overrides);
+        if (occurrenceTimes == null) occurrenceTimes = new TreeMap<>();
         if (history == null) history = new TreeMap<>();
         else if (!(history instanceof TreeMap)) history = new TreeMap<>(history);
         if (rearmedDates == null) rearmedDates = new LinkedHashSet<>();
@@ -104,6 +108,7 @@ public class Alarm {
             c.leaves.add(l.copy());
         }
         c.overrides = new TreeMap<>(overrides);
+        c.occurrenceTimes = new TreeMap<>(occurrenceTimes);
         c.history = new TreeMap<>(history);
         c.scheduleVersion = scheduleVersion;
         c.rearmedDates = new LinkedHashSet<>(rearmedDates);

@@ -50,6 +50,41 @@ public class AlarmSchedulerRegressionTest {
     }
 
     @Test
+    public void changingOneOccurrenceReplacesOnlyItsRegularTicketAndSurvivesDirectBoot() {
+        Alarm work = addAlarm(Alarm.MASK_WORKDAYS);
+        Alarm other = addAlarm(Alarm.MASK_DAILY);
+        long before = DUE - 3_600_000;
+        reconcile(before);
+        Ticket old = regular(work);
+        Ticket independent = regular(other);
+        independent.registered = true;
+        LocalDate date = LocalDate.parse(DAY);
+        assertTrue(DateRules.changeNextTime(work,state,date,7,10,Instant.ofEpochMilli(before),ZoneOffset.UTC));
+        State boot = DateRules.buildBootPlan(state,Instant.ofEpochMilli(before),ZoneOffset.UTC);
+        plan(boot,book,before,true,false);
+        Ticket moved = regular(work);
+        assertNotEquals(old.token,moved.token);
+        assertEquals(DUE - 20 * 60_000,moved.due);
+        assertEquals(DateRules.triggerTime(boot.findAlarm(work.id),date,ZoneOffset.UTC).toInstant().toEpochMilli(),moved.due);
+        assertSame(independent,regular(other));
+        assertTrue(independent.registered);
+        book.activate(moved,work,moved.due);
+        reconcile(moved.due + 1);
+        assertEquals(DUE + 86_400_000L,regular(work).due);
+        assertEquals("fired",work.history.get(DAY));
+    }
+
+    @Test
+    public void obsoleteDueTimeCannotBeKeptAsLateOrConsumeTheNewOccurrence() {
+        Alarm a = addAlarm(Alarm.MASK_DAILY);
+        reconcile(DUE - 1000);
+        assertTrue(DateRules.changeNextTime(a,state,LocalDate.parse(DAY),8,0,Instant.ofEpochMilli(DUE-1),ZoneOffset.UTC));
+        reconcile(DUE + 1);
+        assertEquals(DUE + 30 * 60_000,regular(a).due);
+        assertTrue(a.history.isEmpty());
+    }
+
+    @Test
     public void registrationPersistsOnlyChangesIncludingRebootedMonotonicDeadline() {
         Ticket ticket = new Ticket();
         ticket.due = DUE;

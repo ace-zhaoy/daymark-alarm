@@ -104,9 +104,9 @@ public final class DateRules {
             }
         }
 
-        if (alarm.usesShared() && state != null && state.shared != null) {
+        if (state != null && state.shared != null) {
             for (Leave l : state.shared) {
-                if (l.contains(date)) {
+                if (l.appliesTo(alarm) && l.contains(date)) {
                     skipReasons.add(new Reason(ReasonKind.SHARED, Source.SHARED_ID, "", l.name != null ? l.name : ""));
                 }
             }
@@ -158,6 +158,54 @@ public final class DateRules {
         return ZonedDateTime.of(date, LocalTime.of(hour, minute), zone);
     }
 
+    public static ZonedDateTime triggerTime(Alarm alarm, LocalDate date, ZoneId zone) {
+        Integer minutes = alarm.isOnce() || alarm.occurrenceTimes == null
+                ? null : alarm.occurrenceTimes.get(date.toString());
+        if (minutes != null && minutes >= 0 && minutes < 24 * 60) {
+            return triggerTime(date, minutes / 60, minutes % 60, zone);
+        }
+        return triggerTime(date, alarm.hour, alarm.minute, zone);
+    }
+
+    /** Bind the edit to the occurrence shown, even if the form stayed open across a ring. */
+    public static boolean changeNextTime(Alarm alarm, State state, LocalDate date, int hour,
+                                         int minute, Instant now, ZoneId zone) {
+        if (alarm == null || alarm.isOnce() || !triggerTime(date, hour, minute, zone).toInstant().isAfter(now)) return false;
+        NextOccurrence next = nextOccurrence(alarm, state, now, zone);
+        if (next == null || !next.date.equals(date)) return false;
+        if (hour == alarm.hour && minute == alarm.minute) alarm.occurrenceTimes.remove(date.toString());
+        else alarm.occurrenceTimes.put(date.toString(), hour * 60 + minute);
+        // The regular ticket token includes its due time. Other dates' active rings and naps stay valid.
+        return true;
+    }
+
+    public static boolean needsOnceDate(Alarm alarm, Instant now, ZoneId zone) {
+        if (alarm == null || !alarm.isOnce() || alarm.enabled) return false;
+        if (isConsumed(alarm, alarm.date)) return true;
+        try {
+            return !triggerTime(alarm, LocalDate.parse(alarm.date), zone).toInstant().isAfter(now);
+        } catch (java.time.DateTimeException e) {
+            return true;
+        }
+    }
+
+    public static Alarm reuseOnce(Alarm previous, State state, LocalDate date, int hour, int minute,
+                                  boolean forceRing, Instant now, ZoneId zone) {
+        if (!needsOnceDate(previous, now, zone) || !triggerTime(date, hour, minute, zone).toInstant().isAfter(now)) return null;
+        Alarm draft = previous.copy();
+        draft.enabled = true;
+        draft.date = date.toString();
+        draft.hour = hour;
+        draft.minute = minute;
+        draft.overrides.clear();
+        if (forceRing) draft.overrides.put(draft.date, true);
+        if (!evaluateDay(draft, state, date).ringsByRule) return null;
+        Alarm saved = prepareSave(previous, draft, state, now, zone);
+        saved.undoDate = null;
+        saved.undoChoice = null;
+        return saved;
+    }
+
     /**
      * Whether this alarm would normally ring on the given date (by weekday mask, one-time date,
      * or makeup workday) ignoring holiday/leave exclusions. Used by calendar markers and the
@@ -196,6 +244,12 @@ public final class DateRules {
         return alarm.history.containsKey(dayKey) && !alarm.rearmedDates.contains(dayKey);
     }
 
+    public static boolean isScheduledSkip(Alarm a, State state, LocalDate date, DayEval eval) {
+        if (!isSkipReason(eval.primaryKind())) return false;
+        return isScheduledBase(a, state, date)
+                || (Boolean.TRUE.equals(a.undoChoice) && date.toString().equals(a.undoDate));
+    }
+
     public static NextOccurrence nextOccurrence(Alarm alarm, State state, Instant now, ZoneId zone) {
         alarm.normalize();
         if (!alarm.enabled) {
@@ -224,7 +278,7 @@ public final class DateRules {
             SkippedBefore firstSkip = null;
             for (LocalDate d : candidates) {
                 String dk = d.toString();
-                ZonedDateTime trig = triggerTime(d, alarm.hour, alarm.minute, zone);
+                ZonedDateTime trig = triggerTime(alarm, d, zone);
                 if (!trig.toInstant().isAfter(now)) continue;
                 if (isConsumed(alarm, dk)) continue;
 
@@ -243,7 +297,7 @@ public final class DateRules {
         for (int i = 0; i <= MAX_SEARCH_DAYS; i++) {
             LocalDate d = today.plusDays(i);
             String dk = d.toString();
-            ZonedDateTime trig = triggerTime(d, alarm.hour, alarm.minute, zone);
+            ZonedDateTime trig = triggerTime(alarm, d, zone);
             if (!trig.toInstant().isAfter(now)) continue;
             if (isConsumed(alarm, dk)) continue;
 
@@ -266,7 +320,7 @@ public final class DateRules {
                 LocalDate d = LocalDate.parse(e.getKey());
                 if (!d.isAfter(horizon)) continue;
                 String dk = d.toString();
-                ZonedDateTime trig = triggerTime(d, alarm.hour, alarm.minute, zone);
+                ZonedDateTime trig = triggerTime(alarm, d, zone);
                 if (!trig.toInstant().isAfter(now) || isConsumed(alarm, dk)) continue;
                 DayEval eval = evaluateDay(alarm, state, d);
                 if (eval.ringsByRule) {
@@ -278,13 +332,18 @@ public final class DateRules {
         return null;
     }
 
+    public static NextOccurrence nextAfterDay(Alarm alarm, State state, LocalDate day, ZoneId zone) {
+        Instant end = day.plusDays(1).atStartOfDay(zone).toInstant().minusNanos(1);
+        return nextOccurrence(alarm, state, end, zone);
+    }
+
     public static SkippedBefore findSkippedBeforeWithoutNext(Alarm alarm, State state, Instant now, ZoneId zone) {
         alarm.normalize();
         if (!alarm.enabled) return null;
         if (alarm.isOnce() && alarm.date != null && !alarm.date.isEmpty()) {
             try {
                 LocalDate d = LocalDate.parse(alarm.date);
-                ZonedDateTime trig = triggerTime(d, alarm.hour, alarm.minute, zone);
+                ZonedDateTime trig = triggerTime(alarm, d, zone);
                 if (trig.toInstant().isAfter(now) && !isConsumed(alarm, d.toString())) {
                     DayEval eval = evaluateDay(alarm, state, d);
                     if (!eval.ringsByRule && isSkipReason(eval.primaryKind())) {
@@ -373,6 +432,7 @@ public final class DateRules {
         }
 
         boolean timeChanged = saved.hour != previous.hour || saved.minute != previous.minute;
+        if (saved.isOnce()) saved.occurrenceTimes.clear();
         boolean scheduleChanged = timeChanged
                 || saved.mask != previous.mask
                 || !Objects.equals(saved.date, previous.date)
@@ -402,7 +462,7 @@ public final class DateRules {
             } else if (!saved.isOnce() && timeChanged) {
                 LocalDate today = now.atZone(zone).toLocalDate();
                 String tk = today.toString();
-                ZonedDateTime trig = triggerTime(today, saved.hour, saved.minute, zone);
+                ZonedDateTime trig = triggerTime(saved, today, zone);
                 if (trig.toInstant().isAfter(now) && saved.history.containsKey(tk)) {
                     saved.rearmedDates.add(tk);
                     rearmed = true;
@@ -455,7 +515,7 @@ public final class DateRules {
         if (alarm.undoDate != null && !alarm.undoDate.isEmpty()) {
             try {
                 LocalDate d = LocalDate.parse(alarm.undoDate);
-                ZonedDateTime trig = triggerTime(d, alarm.hour, alarm.minute, zone);
+                ZonedDateTime trig = triggerTime(alarm, d, zone);
                 return trig.toInstant().isAfter(now);
             } catch (Exception ignored) {
             }
@@ -532,11 +592,11 @@ public final class DateRules {
         String minKey = minDate.toString();
 
         Set<String> neededSources = new LinkedHashSet<>();
-        boolean needShared = false;
 
         for (Alarm a : full.alarms) {
             if (!a.enabled) continue;
             Alarm copy = a.copy();
+            copy.occurrenceTimes.keySet().removeIf(day -> day.compareTo(minKey) < 0);
             // Strip private leave names
             List<Leave> strippedLeaves = new ArrayList<>();
             for (Leave l : copy.leaves) {
@@ -548,19 +608,18 @@ public final class DateRules {
             plan.alarms.add(copy);
 
             for (String srcId : copy.sources) {
-                if (Source.SHARED_ID.equals(srcId)) {
-                    needShared = true;
-                } else {
+                if (!Source.SHARED_ID.equals(srcId)) {
                     neededSources.add(srcId);
                 }
             }
         }
 
-        if (needShared) {
-            for (Leave l : full.shared) {
-                if (l.to != null && l.to.compareTo(minKey) >= 0) {
-                    plan.shared.add(new Leave(l.id, l.from, l.to, ""));
-                }
+        for (Leave l : full.shared) {
+            if (l.to != null && l.to.compareTo(minKey) >= 0 && plan.alarms.stream().anyMatch(l::appliesTo)) {
+                Leave stripped = l.copy();
+                stripped.name = "";
+                if (stripped.alarmChoices != null) stripped.alarmChoices.keySet().removeIf(id -> plan.findAlarm(id) == null);
+                plan.shared.add(stripped);
             }
         }
 
@@ -616,13 +675,16 @@ public final class DateRules {
             if (state != null) {
                 for (Alarm a : state.sortedAlarms()) {
                     NextOccurrence next = nextOccurrence(a, state, cur, z);
-                    boolean todayFuture = triggerTime(today, a.hour, a.minute, z).toInstant().isAfter(cur);
+                    boolean todayFuture = triggerTime(a, today, z).toInstant().isAfter(cur);
                     sb.append(';').append(a.id)
                             .append(',').append(a.enabled ? '1' : '0')
                             .append(',').append(a.scheduleVersion)
                             .append(',').append(a.hour).append(':').append(a.minute)
                             .append(',').append(next != null ? next.trigger.toInstant().toEpochMilli() : "null")
                             .append(',').append(todayFuture ? 'F' : 'P');
+                    if (tab == 0 && next != null && next.date.equals(today) && a.occurrenceTimes.containsKey(today.toString())) {
+                        sb.append(triggerTime(today, a.hour, a.minute, z).toInstant().isAfter(cur) ? 'U' : '-');
+                    }
                 }
             }
             if (book != null) {
@@ -640,7 +702,8 @@ public final class DateRules {
                     for (String k : new TreeSet<>(book.pending.keySet())) {
                         Ticket t = book.pending.get(k);
                         if (t != null && t.nap) {
-                            sb.append(',').append(t.token).append(':').append(t.due);
+                            sb.append(',').append(t.token).append(':').append(t.due)
+                                    .append(t.due > cur.toEpochMilli() ? 'F' : 'P');
                         }
                     }
                 }

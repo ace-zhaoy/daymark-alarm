@@ -250,6 +250,9 @@ public final class AlarmScheduler {
             if (!dayEval.ringsByRule) {
                 continue;
             }
+            if (!t.nap && DateRules.triggerTime(a, bizDate, zone).toInstant().toEpochMilli() != t.due) {
+                continue;
+            }
 
             if (t.due <= nowWall) {
                 boolean jumpedForward = isTimeChange && t.dueElapsed > 0 && nowElapsed < t.dueElapsed;
@@ -284,7 +287,7 @@ public final class AlarmScheduler {
             if (DateRules.isConsumed(a, a.date)) continue;
             try {
                 LocalDate d = LocalDate.parse(a.date);
-                long trigMs = DateRules.triggerTime(d, a.hour, a.minute, zone).toInstant().toEpochMilli();
+                long trigMs = DateRules.triggerTime(a, d, zone).toInstant().toEpochMilli();
                 if (trigMs <= nowWall) {
                     DayEval eval = DateRules.evaluateDay(a, state, d);
                     if (!eval.ringsByRule) {

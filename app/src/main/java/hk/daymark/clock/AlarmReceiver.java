@@ -112,7 +112,7 @@ public class AlarmReceiver extends BroadcastReceiver {
         }
 
         if (!t.nap) {
-            long expectedDue = DateRules.triggerTime(bizDate, a.hour, a.minute, zone).toInstant().toEpochMilli();
+            long expectedDue = DateRules.triggerTime(a, bizDate, zone).toInstant().toEpochMilli();
             if (expectedDue != t.due || DateRules.isConsumed(a, t.date)) {
                 AlarmLog.d(ctx, "FIRE_RX", "key=" + key + " date=" + t.date + " drop=due-or-consumed");
                 book.pending.remove(key);

@@ -38,16 +38,20 @@ public class State {
     }
 
     public boolean updateSharedLeave(String id, String from, String to, String name) {
-        if (id == null || shared == null) return false;
+        Leave found = findSharedLeave(id);
+        if (found == null) return false;
+        found.from = from;
+        found.to = to;
+        found.name = name;
+        return true;
+    }
+
+    public Leave findSharedLeave(String id) {
+        if (id == null || shared == null) return null;
         for (Leave leave : shared) {
-            if (leave != null && id.equals(leave.id)) {
-                leave.from = from;
-                leave.to = to;
-                leave.name = name;
-                return true;
-            }
+            if (leave != null && id.equals(leave.id)) return leave;
         }
-        return false;
+        return null;
     }
 
     /**

@@ -22,8 +22,8 @@ import hk.daymark.clock.R;
 import hk.daymark.clock.RingActivity;
 import hk.daymark.clock.data.Store;
 import hk.daymark.clock.logic.DateRules;
+import hk.daymark.clock.logic.DaySummary;
 import hk.daymark.clock.model.Alarm;
-import hk.daymark.clock.model.DayEval;
 import hk.daymark.clock.model.Source;
 import hk.daymark.clock.model.State;
 import hk.daymark.clock.model.Ticket;
@@ -150,20 +150,10 @@ public final class AlarmsTab {
         }
 
         // 3. "接下来五天" + "看日历"
-        Alarm refAlarm = heroAlarm;
-        if (refAlarm == null) {
-            for (Alarm a : sorted) {
-                if (a.enabled) {
-                    refAlarm = a;
-                    break;
-                }
-            }
-        }
-        if (refAlarm == null) refAlarm = sorted.get(0);
-
         col.addView(Ui.sectionHeader(ctx, ctx.getString(R.string.five),
                 ctx.getString(R.string.see_calendar), v -> host.switchTab(1)));
-        col.addView(buildFiveDaysStrip(host, ctx, state, refAlarm, today));
+        col.addView(Ui.text(ctx, ctx.getString(R.string.preview_scope), 12, Ui.MUTED, Ui.TF_REGULAR));
+        col.addView(buildFiveDaysStrip(host, ctx, state, book, today, now, zone));
 
         // 4. "闹钟列表"
         col.addView(Ui.sectionHeader(ctx, ctx.getString(R.string.alarm_list), null, null));
@@ -314,49 +304,17 @@ public final class AlarmsTab {
         return hero;
     }
 
-    private static View buildFiveDaysStrip(NavHost host, Context ctx, State state, Alarm refAlarm, LocalDate today) {
+    private static View buildFiveDaysStrip(NavHost host, Context ctx, State state, TicketBook book,
+                                          LocalDate today, Instant now, ZoneId zone) {
         LinearLayout strip = new LinearLayout(ctx);
         strip.setOrientation(LinearLayout.HORIZONTAL);
 
         for (int i = 0; i < 5; i++) {
             LocalDate d = today.plusDays(i);
-            DayEval eval = DateRules.evaluateDay(refAlarm, state, d);
-            boolean isToday = (i == 0);
-
-            int bg;
-            int statusColor;
-            String statusText;
-
-            if (isToday) {
-                bg = Ui.MINT;
-                statusColor = Ui.GREEN;
-                statusText = ctx.getString(R.string.today);
-            } else if (!refAlarm.enabled) {
-                bg = Ui.SURFACE;
-                statusColor = Ui.MUTED;
-                statusText = ctx.getString(R.string.closed);
-            } else if (eval.ringsByRule) {
-                bg = Ui.MINT;
-                statusColor = Ui.GREEN;
-                statusText = eval.primaryKind() == DayEval.ReasonKind.EXTRA
-                        ? ctx.getString(R.string.extra)
-                        : ctx.getString(R.string.rings);
-            } else {
-                DayEval.ReasonKind k = eval.primaryKind();
-                if (k == DayEval.ReasonKind.SKIP
-                        || ((k == DayEval.ReasonKind.HOLIDAY
-                             || k == DayEval.ReasonKind.LEAVE
-                             || k == DayEval.ReasonKind.SHARED)
-                            && DateRules.isScheduledBase(refAlarm, state, d))) {
-                    bg = Ui.PEACH;
-                    statusColor = Ui.OCHRE;
-                    statusText = ctx.getString(R.string.skip);
-                } else {
-                    bg = Ui.SURFACE;
-                    statusColor = Ui.MUTED;
-                    statusText = ctx.getString(R.string.rest);
-                }
-            }
+            DaySummary summary = DaySummary.forDate(state, book, d, now, zone);
+            int bg = summary.ringing > 0 ? Ui.MINT : summary.skipped > 0 ? Ui.PEACH : Ui.SURFACE;
+            int statusColor = summary.ringing > 0 ? Ui.GREEN : summary.skipped > 0 ? Ui.OCHRE : Ui.MUTED;
+            String[] status = Ui.dayCountLines(ctx, summary);
 
             LinearLayout tile = new LinearLayout(ctx);
             tile.setOrientation(LinearLayout.VERTICAL);
@@ -367,7 +325,9 @@ public final class AlarmsTab {
             tile.setFocusable(true);
             tile.setOnClickListener(v -> host.openDayDetail(d, null));
 
-            TextView wkTv = Ui.text(ctx, Ui.formatWeekday(ctx, d), 11, Ui.MUTED, Ui.TF_REGULAR);
+            tile.setContentDescription(Ui.formatMonthDayWeekday(ctx, d) + " " + String.join(" ", status).trim());
+            TextView wkTv = Ui.text(ctx, i == 0 ? ctx.getString(R.string.today) : Ui.formatWeekday(ctx, d), 11, Ui.MUTED, Ui.TF_REGULAR);
+            wkTv.setSingleLine();
             wkTv.setGravity(Gravity.CENTER);
             tile.addView(wkTv, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -379,10 +339,13 @@ public final class AlarmsTab {
             nlp.bottomMargin = Ui.dp(ctx, 2);
             num.setLayoutParams(nlp);
             tile.addView(num);
-            TextView stTv = Ui.text(ctx, statusText, 11, statusColor, Ui.TF_MEDIUM);
-            stTv.setGravity(Gravity.CENTER);
-            tile.addView(stTv, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            for (int line = 0; line < status.length; line++) {
+                TextView count = Ui.text(ctx, status[line], 11, line == 0 ? statusColor : Ui.OCHRE, Ui.TF_MEDIUM);
+                count.setSingleLine();
+                count.setGravity(Gravity.CENTER);
+                count.setAutoSizeTextTypeUniformWithConfiguration(8, 11, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+                tile.addView(count, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ctx, 18)));
+            }
 
             LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             if (i > 0) tlp.leftMargin = Ui.dp(ctx, 4);
@@ -397,6 +360,10 @@ public final class AlarmsTab {
         final String alarmId = alarm.id;
         final String anchorTag = alarmCardAnchorTag(alarmId);
         card.setTag(anchorTag);
+        DateRules.NextOccurrence next = DateRules.nextOccurrence(alarm, state, now, zone);
+        Ticket pendingNap = DateRules.findPendingNap(alarm, book, now);
+        boolean napFirst = pendingNap != null && (next == null || pendingNap.due <= next.trigger.toInstant().toEpochMilli());
+        boolean adjusted = next != null && !napFirst && !alarm.isOnce() && alarm.occurrenceTimes.containsKey(next.date.toString());
 
         // Upper section: clickable left (time + label + schedule) & right Switch
         LinearLayout top = new LinearLayout(ctx);
@@ -415,7 +382,8 @@ public final class AlarmsTab {
         timeLabelRow.setOrientation(LinearLayout.HORIZONTAL);
         timeLabelRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView timeTv = Ui.timeText(ctx, Ui.formatTime(ctx, alarm.hour, alarm.minute), 31,
+        String displayTime = adjusted ? Ui.occurrenceTime(ctx, alarm, next.date, zone) : Ui.formatTime(ctx, alarm.hour, alarm.minute);
+        TextView timeTv = Ui.timeText(ctx, displayTime, 31,
                 alarm.enabled ? Ui.INK : Ui.MUTED);
         timeLabelRow.addView(timeTv);
 
@@ -428,7 +396,9 @@ public final class AlarmsTab {
         timeLabelRow.addView(labelTv);
         left.addView(timeLabelRow);
 
-        TextView schedTv = Ui.text(ctx, Ui.formatAlarmScheduleSummary(ctx, alarm), 12, Ui.MUTED, Ui.TF_REGULAR);
+        String schedule = Ui.formatAlarmScheduleSummary(ctx, alarm);
+        if (adjusted) schedule = ctx.getString(R.string.temporary_time, Ui.formatTime(ctx, alarm.hour, alarm.minute)) + " · " + schedule;
+        TextView schedTv = Ui.text(ctx, schedule, 12, Ui.MUTED, Ui.TF_REGULAR);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         slp.topMargin = Ui.dp(ctx, 3);
@@ -442,6 +412,11 @@ public final class AlarmsTab {
         sw.setOnCheckedChangeListener((btn, checked) -> {
             Alarm live = host.state().findAlarm(alarmId);
             if (live != null && live.enabled != checked) {
+                if (checked && DateRules.needsOnceDate(live, Instant.now(), ZoneId.systemDefault())) {
+                    btn.setChecked(false);
+                    host.pushScreen(new OccurrenceScreen(host, live, null, ZoneId.systemDefault()));
+                    return;
+                }
                 live.enabled = checked;
                 live.scheduleVersion++;
                 host.saveAndReconcileKeepingAnchor(anchorTag);
@@ -451,8 +426,6 @@ public final class AlarmsTab {
         card.addView(top);
 
         // Lower section: status + skip_next / undo action
-        DateRules.NextOccurrence next = DateRules.nextOccurrence(alarm, state, now, zone);
-        Ticket pendingNap = DateRules.findPendingNap(alarm, book, now);
         boolean canUndo = DateRules.canUndoSkip(alarm, book, now, zone);
 
         String nextStatus;
@@ -469,7 +442,7 @@ public final class AlarmsTab {
             } else {
                 nextStatus = ctx.getString(R.string.closed);
             }
-        } else if (pendingNap != null && (next == null || pendingNap.due <= next.trigger.toInstant().toEpochMilli())) {
+        } else if (napFirst) {
             java.time.ZonedDateTime nz = Instant.ofEpochMilli(pendingNap.due).atZone(zone);
             nextStatus = ctx.getString(R.string.snoozed) + " "
                     + Ui.formatMonthDayWeekday(ctx, nz.toLocalDate()) + " "
@@ -479,6 +452,7 @@ public final class AlarmsTab {
             nextStatus = ctx.getString(R.string.next) + " "
                     + Ui.formatMonthDayWeekday(ctx, next.date) + " "
                     + Ui.formatTime(ctx, next.trigger.getHour(), next.trigger.getMinute());
+            if (adjusted) nextStatus += "\n" + OccurrenceScreen.recoveryText(ctx, alarm, state, next.date, zone);
             hasUpcoming = true;
         } else if (alarm.isOnce() && alarm.date != null && alarm.history != null && alarm.history.containsKey(alarm.date)) {
             String h = alarm.history.get(alarm.date);
@@ -491,13 +465,35 @@ public final class AlarmsTab {
         }
 
         LinearLayout bottom = new LinearLayout(ctx);
-        bottom.setOrientation(LinearLayout.HORIZONTAL);
-        bottom.setGravity(Gravity.CENTER_VERTICAL);
+        bottom.setOrientation(LinearLayout.VERTICAL);
         bottom.setPadding(Ui.dp(ctx, 13), Ui.dp(ctx, 2), Ui.dp(ctx, 12), Ui.dp(ctx, 9));
 
         TextView statusTv = Ui.text(ctx, nextStatus, 12, Ui.MUTED, Ui.TF_REGULAR);
-        statusTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         bottom.addView(statusTv);
+        LinearLayout actions = new LinearLayout(ctx);
+        bottom.addView(actions);
+        if (DateRules.needsOnceDate(alarm, now, zone)) {
+            actions.addView(cardAction(ctx, R.string.ring_again, v -> {
+                Alarm live = host.state().findAlarm(alarmId);
+                if (DateRules.needsOnceDate(live, Instant.now(), ZoneId.systemDefault())) {
+                    host.pushScreen(new OccurrenceScreen(host, live, null, ZoneId.systemDefault()));
+                }
+            }));
+        } else if (!alarm.isOnce() && next != null && !napFirst) {
+            LocalDate day = next.date;
+            actions.addView(cardAction(ctx, R.string.change_next_time, v -> {
+                Alarm live = host.state().findAlarm(alarmId);
+                if (live != null) host.pushScreen(new OccurrenceScreen(host, live, day, ZoneId.systemDefault()));
+            }));
+            if (adjusted && DateRules.triggerTime(day, alarm.hour, alarm.minute, zone).toInstant().isAfter(now)) {
+                actions.addView(cardAction(ctx, R.string.undo_time, v -> {
+                    Alarm live = host.state().findAlarm(alarmId);
+                    if (live != null && DateRules.changeNextTime(live, host.state(), day, live.hour, live.minute, Instant.now(), ZoneId.systemDefault())) {
+                        host.saveAndReconcileKeepingAnchor(anchorTag);
+                    } else host.showToast(ctx.getString(R.string.past_time));
+                }));
+            }
+        }
 
         if (canUndo) {
             TextView undoBtn = Ui.text(ctx, ctx.getString(R.string.undo), 12, Ui.GREEN, Ui.TF_MEDIUM);
@@ -513,7 +509,7 @@ public final class AlarmsTab {
                 }
                 host.saveAndReconcileKeepingAnchor(anchorTag);
             });
-            bottom.addView(undoBtn);
+            actions.addView(undoBtn);
         } else if (hasUpcoming) {
             TextView skipBtn = Ui.text(ctx, ctx.getString(R.string.skip_next), 12, Ui.GREEN, Ui.TF_MEDIUM);
             skipBtn.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 6), 0, Ui.dp(ctx, 6));
@@ -529,7 +525,7 @@ public final class AlarmsTab {
                 }
                 host.saveAndReconcileKeepingAnchor(anchorTag);
             });
-            bottom.addView(skipBtn);
+            actions.addView(skipBtn);
         }
 
         card.addView(bottom);
@@ -543,5 +539,15 @@ public final class AlarmsTab {
         }
 
         return card;
+    }
+
+    private static TextView cardAction(Context ctx, int label, View.OnClickListener click) {
+        TextView button = Ui.text(ctx, ctx.getString(label), 12, Ui.GREEN, Ui.TF_MEDIUM);
+        button.setPadding(0, Ui.dp(ctx, 8), Ui.dp(ctx, 10), Ui.dp(ctx, 8));
+        button.setMinHeight(Ui.dp(ctx, 44));
+        button.setGravity(Gravity.CENTER);
+        button.setFocusable(true);
+        button.setOnClickListener(click);
+        return button;
     }
 }

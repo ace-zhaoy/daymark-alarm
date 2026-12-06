@@ -454,15 +454,8 @@ public class MonthPagerView extends RecyclerView {
                         DayEval eval = DateRules.evaluateDay(a, appState, d);
                         if (eval.ringsByRule) {
                             ringCount++;
-                        } else {
-                            DayEval.ReasonKind k = eval.primaryKind();
-                            if (k == DayEval.ReasonKind.SKIP
-                                    || ((k == DayEval.ReasonKind.HOLIDAY
-                                         || k == DayEval.ReasonKind.LEAVE
-                                         || k == DayEval.ReasonKind.SHARED)
-                                        && DateRules.isScheduledBase(a, appState, d))) {
-                                skipCount++;
-                            }
+                        } else if (DateRules.isScheduledSkip(a, appState, d, eval)) {
+                            skipCount++;
                         }
                     }
                 }

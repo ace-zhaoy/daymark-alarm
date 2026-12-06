@@ -1,6 +1,8 @@
 package hk.daymark.clock.model;
 
 import java.time.LocalDate;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 
 public class Leave {
@@ -8,6 +10,13 @@ public class Leave {
     public String from;
     public String to;
     public String name;
+    /** Absent entries inherit the alarm's normal subscription to shared leave. */
+    public Map<String, Boolean> alarmChoices;
+
+    public boolean appliesTo(Alarm alarm) {
+        Boolean choice = alarmChoices == null ? null : alarmChoices.get(alarm.id);
+        return choice != null ? choice : alarm.usesShared();
+    }
 
     public Leave() {
         this.id = UUID.randomUUID().toString();
@@ -32,6 +41,8 @@ public class Leave {
     }
 
     public Leave copy() {
-        return new Leave(id, from, to, name);
+        Leave copy = new Leave(id, from, to, name);
+        if (alarmChoices != null) copy.alarmChoices = new LinkedHashMap<>(alarmChoices);
+        return copy;
     }
 }

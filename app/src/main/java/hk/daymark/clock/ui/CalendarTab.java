@@ -22,6 +22,8 @@ import java.util.Set;
 
 import hk.daymark.clock.R;
 import hk.daymark.clock.logic.DateRules;
+import hk.daymark.clock.logic.DaySummary;
+import hk.daymark.clock.data.Store;
 import hk.daymark.clock.model.Alarm;
 import hk.daymark.clock.model.DayEval;
 import hk.daymark.clock.model.State;
@@ -143,7 +145,7 @@ public class CalendarTab {
                 if (lines.length() > 0) lines.append("\n");
                 DayEval eval = DateRules.evaluateDay(a, state, d);
                 String status = Ui.formatDayReasonDetail(ctx, state, a, d, eval, now, zone, true);
-                lines.append(Ui.formatTime(ctx, a.hour, a.minute))
+                lines.append(Ui.occurrenceTime(ctx, a, d, zone))
                         .append(" · ")
                         .append(Ui.alarmLabel(ctx, a))
                         .append("   ")
@@ -264,9 +266,10 @@ public class CalendarTab {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
             // Mint date header
+            DaySummary summary = DaySummary.forDate(state, Store.loadTicketBook(ctx), date, now, zone);
             col.addView(Ui.noticePanel(ctx, false,
                     Ui.formatMonthDayWeekday(ctx, date),
-                    ctx.getString(R.string.day_hint)));
+                    String.join(" ", Ui.dayCountLines(ctx, summary)).trim() + "\n" + ctx.getString(R.string.day_hint)));
 
             // Count enabled alarms and currently selected enabled alarms
             int enabledCount = 0;
@@ -299,7 +302,12 @@ public class CalendarTab {
             for (Alarm a : sorted) {
                 DayEval eval = DateRules.evaluateDay(a, state, date);
                 String status = Ui.formatDayReasonDetail(ctx, state, a, date, eval, now, zone, true);
-                String title = Ui.formatTime(ctx, a.hour, a.minute) + " · " + Ui.alarmLabel(ctx, a);
+                String time = Ui.occurrenceTime(ctx, a, date, zone);
+                if (a.enabled && summary.naps.containsKey(a.id)) {
+                    java.time.ZonedDateTime nap = summary.naps.get(a.id).atZone(zone);
+                    status = ctx.getString(R.string.snoozed) + " " + Ui.formatTime(ctx, nap.getHour(), nap.getMinute()) + " · " + status;
+                }
+                String title = time + " · " + Ui.alarmLabel(ctx, a);
                 boolean checked = a.enabled && selectedIds.contains(a.id);
                 Ui.addCheckRow(ctx, targetCard, title, status, checked, a.enabled, (btn, isChecked) -> {
                     if (isChecked) selectedIds.add(a.id);
@@ -344,7 +352,7 @@ public class CalendarTab {
                     DayEval eval = DateRules.evaluateDay(probe, state, date);
                     String res = Ui.formatDayReasonDetail(ctx, state, probe, date, eval, now, zone, false);
                     if (prevLines.length() > 0) prevLines.append("\n");
-                    prevLines.append(Ui.formatTime(ctx, a.hour, a.minute))
+                    prevLines.append(Ui.occurrenceTime(ctx, probe, date, zone))
                             .append(" · ").append(Ui.alarmLabel(ctx, a))
                             .append("   ").append(res);
                 }

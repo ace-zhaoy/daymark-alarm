@@ -32,6 +32,7 @@ import java.util.Locale;
 import hk.daymark.clock.R;
 import hk.daymark.clock.data.Prefs;
 import hk.daymark.clock.logic.DateRules;
+import hk.daymark.clock.logic.DaySummary;
 import hk.daymark.clock.logic.HkOfficial;
 import hk.daymark.clock.model.Alarm;
 import hk.daymark.clock.model.DayEval;
@@ -574,6 +575,18 @@ public final class Ui {
         return ctx.getString(R.string.skip_reason, md, reasonName);
     }
 
+    public static String[] dayCountLines(Context ctx, DaySummary s) {
+        String skip = ctx.getString(R.string.preview_skip_count, s.skipped);
+        if (s.ringing > 0) return new String[]{ctx.getString(R.string.preview_ring_count, s.ringing), s.skipped > 0 ? skip : ""};
+        if (s.skipped > 0) return new String[]{skip, ""};
+        return new String[]{ctx.getString(s.ended > 0 ? R.string.preview_ended : R.string.preview_empty), ""};
+    }
+
+    public static String occurrenceTime(Context ctx, Alarm a, LocalDate date, ZoneId zone) {
+        ZonedDateTime t = DateRules.triggerTime(a, date, zone);
+        return formatTime(ctx, t.getHour(), t.getMinute());
+    }
+
     public static String formatDayReasonDetail(Context ctx, State state, Alarm alarm,
                                                LocalDate date, DayEval eval,
                                                Instant now, ZoneId zone, boolean includeHistory) {
@@ -591,6 +604,12 @@ public final class Ui {
 
         boolean trad = Prefs.isTraditionalChinese(ctx);
         DayEval.ReasonKind kind = eval.primaryKind();
+        if (!eval.ringsByRule && kind != DayEval.ReasonKind.REST && !DateRules.isScheduledSkip(alarm, state, date, eval)) {
+            return ctx.getString(R.string.no_day_plan);
+        }
+        if (includeHistory && eval.ringsByRule && !DateRules.triggerTime(alarm, date, zone).toInstant().isAfter(now)) {
+            return ctx.getString(R.string.elapsed_time);
+        }
         switch (kind) {
             case OFF:
                 return ctx.getString(R.string.closed);
@@ -637,7 +656,7 @@ public final class Ui {
             case NORMAL: {
                 LocalDate today = now.atZone(zone).toLocalDate();
                 if (date.equals(today)) {
-                    ZonedDateTime trig = DateRules.triggerTime(date, alarm.hour, alarm.minute, zone);
+                    ZonedDateTime trig = DateRules.triggerTime(alarm, date, zone);
                     if (!trig.toInstant().isAfter(now)) {
                         return ctx.getString(R.string.elapsed_time);
                     }
