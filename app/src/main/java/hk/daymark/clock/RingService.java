@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
+import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.Handler;
@@ -47,26 +48,12 @@ public class RingService extends Service {
     private MediaPlayer mediaPlayer;
     private String playingToken = null;
     private int playingVolume = 0;
-    private long playingStartedWall = 0L;
-    private boolean playingCrescendo = true;
+    private long crescendoStartedElapsed = -1L;
+    private float lastCrescendoGain;
     private boolean vibratingNow = false;
     private final List<Integer> postedNotifIds = new ArrayList<>();
 
-    private final Runnable gainTick = new Runnable() {
-        @Override
-        public void run() {
-            if (mediaPlayer == null || playingToken == null) return;
-            long elapsed = Math.max(0L, System.currentTimeMillis() - playingStartedWall);
-            float g = ToneHelper.crescendoGain(playingVolume, elapsed, CRESCENDO_MS, playingCrescendo);
-            try {
-                mediaPlayer.setVolume(g, g);
-            } catch (Exception ignored) {
-            }
-            if (playingCrescendo && elapsed < CRESCENDO_MS) {
-                handler.postDelayed(this, GAIN_TICK_MS);
-            }
-        }
-    };
+    private final Runnable gainTick = this::advanceCrescendo;
 
     private final Runnable timeoutCheck = new Runnable() {
         @Override
@@ -212,11 +199,7 @@ public class RingService extends Service {
             if (rem < nextExpireMs) nextExpireMs = rem;
         }
 
-        if (audioLeader == null) {
-            stopAudio();
-        } else if (!audioLeader.token.equals(playingToken) || mediaPlayer == null) {
-            startAudioFor(audioLeader);
-        }
+        syncAudio(audioLeader);
 
         if (anyVibrate && !vibratingNow) {
             startVibration();
@@ -227,38 +210,97 @@ public class RingService extends Service {
         handler.postDelayed(timeoutCheck, Math.max(500L, nextExpireMs));
     }
 
-    private void startAudioFor(Ticket ticket) {
+    void syncAudio(Ticket leader) {
+        if (leader != null && leader.token.equals(playingToken)) return;
         stopAudio();
+        if (leader != null) startAudioFor(leader);
+    }
+
+    void startAudioFor(Ticket ticket) {
+        String mode = Prefs.getCrescendoMode(this);
+        MediaPlayer player = ToneHelper.createAlarmPlayer(this, ticket.tone, true);
+        startPreparedAudio(ticket, player, mode);
+    }
+
+    void startPreparedAudio(Ticket ticket, MediaPlayer player, String mode) {
+        boolean crescendo = Prefs.isCrescendoEffective(this, mode);
+        float initialGain = ToneHelper.crescendoGain(ticket.volume, 0L, CRESCENDO_MS, crescendo);
+        float targetGain = ToneHelper.crescendoGain(ticket.volume, CRESCENDO_MS, CRESCENDO_MS, crescendo);
+        String error = null;
+        if (player == null) {
+            error = "prepare";
+        } else {
+            mediaPlayer = player;
+            try {
+                player.setVolume(initialGain, initialGain);
+                player.start();
+                playingToken = ticket.token;
+                playingVolume = ticket.volume;
+                if (crescendo) {
+                    crescendoStartedElapsed = playbackClockMs();
+                    lastCrescendoGain = initialGain;
+                    handler.postDelayed(gainTick, GAIN_TICK_MS);
+                }
+            } catch (RuntimeException e) {
+                error = e.getClass().getSimpleName();
+                stopAudio();
+            }
+        }
+
         boolean isDefaultTone = ticket.tone == null || ticket.tone.isEmpty();
-        MediaPlayer mp = ToneHelper.createAlarmPlayer(this, ticket.tone, true);
         AlarmLog.d(this, "RING_PLAY", "tok=" + AlarmLog.shortId(ticket.token)
                 + " vol=" + ticket.volume
-                + " crescendo=" + Prefs.isCrescendoEffective(this)
+                + " crescendo=" + crescendo
                 + " defaultTone=" + isDefaultTone
-                + " ok=" + (mp != null));
-        if (mp == null) return;
-        this.mediaPlayer = mp;
-        this.playingToken = ticket.token;
-        this.playingVolume = ticket.volume;
-        this.playingStartedWall = ticket.started > 0 ? ticket.started : System.currentTimeMillis();
-        this.playingCrescendo = Prefs.isCrescendoEffective(this);
+                + " ok=" + (error == null)
+                + " mode=" + mode + " alarmStream=" + alarmStreamVolume()
+                + " targetGain=" + targetGain
+                + (error == null ? " startGain=" + initialGain : " error=" + error));
+    }
 
-        long elapsed = Math.max(0L, System.currentTimeMillis() - playingStartedWall);
-        float gain = ToneHelper.crescendoGain(playingVolume, elapsed, CRESCENDO_MS, playingCrescendo);
+    long playbackClockMs() {
+        return SystemClock.elapsedRealtime();
+    }
+
+    void advanceCrescendo() {
+        if (crescendoStartedElapsed < 0L) return;
+        long elapsed = playbackClockMs() - crescendoStartedElapsed;
+        float gain = ToneHelper.crescendoGain(playingVolume, elapsed, CRESCENDO_MS, true);
+        String outcome = "complete";
         try {
-            mp.setVolume(gain, gain);
-            mp.start();
-            if (playingCrescendo && elapsed < CRESCENDO_MS) {
-                handler.postDelayed(gainTick, GAIN_TICK_MS);
-            }
-        } catch (Exception e) {
-            stopAudio();
+            mediaPlayer.setVolume(gain, gain);
+            lastCrescendoGain = gain;
+        } catch (RuntimeException e) {
+            outcome = "failed error=" + e.getClass().getSimpleName();
         }
+        if (elapsed < CRESCENDO_MS) {
+            handler.postDelayed(gainTick, Math.min(GAIN_TICK_MS, CRESCENDO_MS - elapsed));
+        } else {
+            finishCrescendo(elapsed, outcome);
+        }
+    }
+
+    private void finishCrescendo(long elapsed, String outcome) {
+        crescendoStartedElapsed = -1L;
+        AlarmLog.d(this, "RING_GAIN_END", "tok=" + AlarmLog.shortId(playingToken)
+                + " elapsedMs=" + elapsed + " gain=" + lastCrescendoGain
+                + " alarmStream=" + alarmStreamVolume() + " status=" + outcome);
+    }
+
+    private String alarmStreamVolume() {
+        try {
+            AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (audio != null) {
+                return audio.getStreamVolume(AudioManager.STREAM_ALARM) + "/"
+                        + audio.getStreamMaxVolume(AudioManager.STREAM_ALARM);
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return "unknown";
     }
 
     private void stopAudio() {
         handler.removeCallbacks(gainTick);
-        playingToken = null;
         if (mediaPlayer != null) {
             try {
                 if (mediaPlayer.isPlaying()) mediaPlayer.stop();
@@ -270,6 +312,10 @@ public class RingService extends Service {
             }
             mediaPlayer = null;
         }
+        if (crescendoStartedElapsed >= 0L) {
+            finishCrescendo(playbackClockMs() - crescendoStartedElapsed, "stopped");
+        }
+        playingToken = null;
     }
 
     private void startVibration() {

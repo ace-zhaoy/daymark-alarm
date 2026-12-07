@@ -343,9 +343,11 @@ public class DaymarkAcceptanceTest {
         assertEquals("second0730", sorted.get(1).id);
         assertEquals("first21", sorted.get(2).id);
 
-        // Crescendo curve: 0.2^(1 - p) * target
-        assertEquals(0.15f, ToneHelper.crescendoGain(75, 0, 15_000, true), 0.001f);
-        assertEquals((float) (0.75 * Math.pow(0.2, 0.5)), ToneHelper.crescendoGain(75, 7_500, 15_000, true), 0.001f);
+        // The preview and the full alarm start at 5% of their target gain.
+        assertEquals(0.0375f, ToneHelper.crescendoGain(75, 0, 3_000, true), 0.0001f);
+        assertEquals(0.75f, ToneHelper.crescendoGain(75, 3_000, 3_000, true), 0.0001f);
+        assertEquals(0.0375f, ToneHelper.crescendoGain(75, 0, 15_000, true), 0.0001f);
+        assertEquals((float) (0.75 * Math.sqrt(0.05)), ToneHelper.crescendoGain(75, 7_500, 15_000, true), 0.0001f);
         assertEquals(0.75f, ToneHelper.crescendoGain(75, 15_000, 15_000, true), 0.001f);
         assertEquals(0.75f, ToneHelper.crescendoGain(75, 0, 15_000, false), 0.001f);
     }

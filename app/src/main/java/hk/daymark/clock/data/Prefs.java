@@ -95,7 +95,10 @@ public final class Prefs {
     }
 
     public static boolean isCrescendoEffective(Context ctx) {
-        String mode = getCrescendoMode(ctx);
+        return isCrescendoEffective(ctx, getCrescendoMode(ctx));
+    }
+
+    public static boolean isCrescendoEffective(Context ctx, String mode) {
         if (CRESCENDO_ON.equals(mode)) return true;
         if (CRESCENDO_OFF.equals(mode)) return false;
         Boolean sys = readSystemCrescendo(ctx);

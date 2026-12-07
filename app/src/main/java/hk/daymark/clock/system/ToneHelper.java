@@ -24,6 +24,7 @@ import hk.daymark.clock.R;
 import hk.daymark.clock.data.Prefs;
 
 public final class ToneHelper {
+    private static final double CRESCENDO_START_FRACTION = 0.05;
     private static final Pattern HAS_CJK = Pattern.compile("[\\u4E00-\\u9FFF]");
 
     private static final Map<String, Integer> KNOWN_TONES = new LinkedHashMap<>();
@@ -184,16 +185,14 @@ public final class ToneHelper {
         return trimmed;
     }
 
-    /**
-     * Computes crescendo multiplier = 0.2^(1 - clamp(elapsed / duration, 0, 1)).
-     */
+    /** Raises the gain at a constant rate in dB until it reaches the alarm's target. */
     public static float crescendoGain(int volumePercent, long elapsedMs, long durationMs, boolean crescendoEnabled) {
         float target = Math.max(0f, Math.min(1f, volumePercent / 100f));
         if (!crescendoEnabled || durationMs <= 0L) {
             return target;
         }
         double p = Math.max(0.0, Math.min(1.0, (double) elapsedMs / (double) durationMs));
-        double mult = Math.pow(0.2, 1.0 - p);
+        double mult = Math.pow(CRESCENDO_START_FRACTION, 1.0 - p);
         return (float) (target * mult);
     }
 
