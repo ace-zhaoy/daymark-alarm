@@ -37,6 +37,31 @@ public class AlarmPlanningTest {
         return a;
     }
 
+    @Test
+    public void editorKeepsLiveHistoryAndSourcesWhileSavingItsOwnChoices() {
+        Alarm original = alarm("work", Alarm.MASK_DAILY);
+        Source before = new Source(), imported = new Source();
+        state.sources.put(before.id, before);
+        state.sources.put(imported.id, imported);
+        original.sources.add(before.id);
+        original.history.put("2026-12-01", "fired");
+        Alarm draft = original.copy();
+        draft.label = "Morning";
+        draft.sources.remove(before.id);
+        Alarm live = original.copy();
+        live.sources.add(imported.id);
+        live.history.put("2026-12-07", "fired");
+        live.occurrenceTimes.put("2026-12-09", 525);
+        live.scheduleVersion = 7;
+        Alarm saved = DateRules.prepareEditorSave(original, draft, live, state, BEFORE, ZONE);
+        assertEquals("Morning", saved.label);
+        assertTrue(saved.sources.contains(imported.id));
+        assertFalse(saved.sources.contains(before.id));
+        assertEquals(live.history, saved.history);
+        assertEquals(live.occurrenceTimes, saved.occurrenceTimes);
+        assertEquals(8, saved.scheduleVersion);
+    }
+
     private Leave leave() {
         return new Leave("trip", MON.toString(), MON.plusDays(2).toString(), "年假");
     }

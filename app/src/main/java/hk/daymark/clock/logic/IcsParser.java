@@ -332,11 +332,16 @@ public final class IcsParser {
                     summary, span, excluded, start.wallZone);
             // A later original instance may move back inside the requested window.
             Duration earliestShift = Duration.ZERO;
+            Duration latestShift = Duration.ZERO;
+            int longestSpan = span;
             for (EventChange change : ranges.values()) {
                 if (change.shift.compareTo(earliestShift) < 0) earliestShift = change.shift;
+                if (change.shift.compareTo(latestShift) > 0) latestShift = change.shift;
+                longestSpan = Math.max(longestSpan, change.spanDays);
             }
             Instant end = expansionEnd(to, start).minus(earliestShift);
-            Set<Instant> originals = ruleStarts(master, start, end);
+            Instant begin = expansionStart(from, longestSpan);
+            Set<Instant> originals = ruleStarts(master, start, begin == null ? null : begin.minus(latestShift), end);
             originals.addAll(dateList(master.rdateVals, master.rdateParams, calZone, fallback, false));
             for (Instant id : originals) {
                 if (excluded.contains(id) || singles.containsKey(id)) continue;
@@ -360,7 +365,7 @@ public final class IcsParser {
             if (!expandRule && event.rdateVals.isEmpty()) continue;
             Set<Instant> additions = dateList(event.rdateVals, event.rdateParams, calZone, fallback, false);
             TreeSet<Instant> starts = expandRule
-                    ? ruleStarts(event, change.start, expansionEnd(to, change.start)) : new TreeSet<>();
+                    ? ruleStarts(event, change.start, expansionStart(from, change.spanDays), expansionEnd(to, change.start)) : new TreeSet<>();
             starts.addAll(additions);
             Instant nextRange = ranges.higherKey(range.getKey());
             for (Instant actual : starts) {
@@ -399,13 +404,18 @@ public final class IcsParser {
         }
     }
 
+    private static Instant expansionStart(LocalDate from, int spanDays) {
+        // Include multi-day events and possible local-day differences at a zone transition.
+        return from == null ? null : from.minusDays(spanDays + 1L).atStartOfDay(ZoneOffset.UTC).toInstant();
+    }
+
     private static Instant expansionEnd(LocalDate to, ParsedMoment start) {
         LocalDate end = to != null ? to : start.localDate.plusYears(10);
         // Include the entire last local day in every time zone; emitSpan clips both ends.
         return end.plusDays(2).atStartOfDay(ZoneOffset.UTC).toInstant();
     }
 
-    private static TreeSet<Instant> ruleStarts(RawEvent ev, ParsedMoment startMom, Instant end) throws ParseException {
+    private static TreeSet<Instant> ruleStarts(RawEvent ev, ParsedMoment startMom, Instant begin, Instant end) throws ParseException {
         TreeSet<Instant> out = new TreeSet<>();
         if (ev.hasRule()) {
             RecurrenceRule rule;
@@ -420,9 +430,11 @@ public final class IcsParser {
             }
 
             RecurrenceRuleIterator it = rule.iterator(startMom.rfcDateTime);
-            for (int count = 0; it.hasNext() && count < MAX_RRULE_EXPANSIONS; count++) {
+            if (begin != null) it.fastForward(begin.toEpochMilli());
+            while (it.hasNext()) {
                 Instant instance = occurrenceKey(it.nextDateTime());
                 if (!instance.isBefore(end)) break;
+                if (out.size() >= MAX_RRULE_EXPANSIONS) throw new ParseException("Too many occurrences in the selected range");
                 out.add(instance);
             }
         } else {

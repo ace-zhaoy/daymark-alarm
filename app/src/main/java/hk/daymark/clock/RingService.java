@@ -5,7 +5,9 @@ import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.IntentFilter;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
@@ -21,6 +23,8 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.text.format.DateFormat;
 import android.widget.RemoteViews;
+
+import androidx.core.content.ContextCompat;
 
 import java.time.Instant;
 import java.time.ZoneId;
@@ -54,6 +58,15 @@ public class RingService extends Service {
     private final List<Integer> postedNotifIds = new ArrayList<>();
 
     private final Runnable gainTick = this::advanceCrescendo;
+    private final BroadcastReceiver activeChanged = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) { syncPlaybackAndNotifications(); }
+    };
+
+    @Override public void onCreate() {
+        super.onCreate();
+        ContextCompat.registerReceiver(this, activeChanged, new IntentFilter(AlarmScheduler.ACTION_ACTIVE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED);
+    }
 
     private final Runnable timeoutCheck = new Runnable() {
         @Override
@@ -64,7 +77,7 @@ public class RingService extends Service {
                 TicketBook book = Store.loadTicketBook(ctx);
                 List<String> expired = new ArrayList<>();
                 for (Ticket t : book.active.values()) {
-                    if (t.started > 0 && now - t.started >= AlarmScheduler.AUTO_STOP_MS) {
+                    if (t.started > 0 && t.ringingAge(now, SystemClock.elapsedRealtime()) >= AlarmScheduler.AUTO_STOP_MS) {
                         expired.add(t.token);
                     }
                 }
@@ -195,7 +208,7 @@ public class RingService extends Service {
             if (t.vibrating) {
                 anyVibrate = true;
             }
-            long rem = AlarmScheduler.AUTO_STOP_MS - Math.max(0L, now - t.started);
+            long rem = AlarmScheduler.AUTO_STOP_MS - t.ringingAge(now, SystemClock.elapsedRealtime());
             if (rem < nextExpireMs) nextExpireMs = rem;
         }
 
@@ -512,6 +525,7 @@ public class RingService extends Service {
 
     @Override
     public void onDestroy() {
+        unregisterReceiver(activeChanged);
         handler.removeCallbacksAndMessages(null);
         stopAudio();
         stopVibration();

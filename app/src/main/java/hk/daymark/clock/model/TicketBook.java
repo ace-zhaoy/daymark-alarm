@@ -18,9 +18,10 @@ public class TicketBook {
         this.receipts = new ArrayList<>();
     }
 
-    public void activate(Ticket ticket, Alarm alarm, long nowWall) {
+    public void activate(Ticket ticket, Alarm alarm, long nowWall, long nowElapsed) {
         pending.remove(ticket.key);
         ticket.started = nowWall;
+        ticket.startedElapsed = nowElapsed;
         ticket.label = alarm.label;
         ticket.tone = alarm.tone;
         ticket.volume = alarm.volume;

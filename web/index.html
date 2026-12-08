@@ -224,8 +224,8 @@
 
     <section class="hero">
       <div class="hero-badge" id="badge">Android 8.0+ · Release v2 签名 · 免商店直装</div>
-      <h1 class="hero-ver" id="ver-title">朝历 v1.0.14</h1>
-      <p class="hero-meta" id="ver-meta">正在读取最新版本信息…</p>
+      <h1 class="hero-ver" id="ver-title">朝历 Android 版</h1>
+      <p class="hero-meta" id="ver-meta">可直接下载最新安装包</p>
       <a class="btn-primary" id="dl-btn" href="/releases/daymark-latest.apk">下载安装包 APK</a>
       <div class="btn-row">
         <a class="btn-secondary" id="gh-btn" href="https://github.com/ace-zhaoy/daymark-alarm/releases" target="_blank" rel="noopener">GitHub Releases 历史版本</a>
@@ -292,9 +292,6 @@
         document.getElementById('ver-meta').textContent = parts.join(' · ') || '最新发布版';
         if (d.apkUrl) {
           document.getElementById('dl-btn').href = d.apkUrl;
-        }
-        if (d.releaseUrl) {
-          document.getElementById('gh-btn').href = d.releaseUrl;
         }
         if (d.notes) {
           document.getElementById('notes-text').textContent = d.notes;

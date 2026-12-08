@@ -14,6 +14,14 @@ import hk.daymark.clock.logic.IcsParser;
 import static org.junit.Assert.assertEquals;
 
 public class IcsRangeOverrideTest {
+
+    @Test
+    public void longRunningDailySeriesExpandsTheSelectedWindowWithoutRestartingItsCount() throws Exception {
+        String daily = "DTSTART;VALUE=DATE:19900101\nRRULE:FREQ=DAILY\nSUMMARY:Leave";
+        assertEquals(8, parse("2026-12-08", daily).size());
+        assertEquals(0, parse("2026-12-08", daily.replace("FREQ=DAILY", "FREQ=DAILY;COUNT=30")).size());
+    }
+
     private static final String MASTER = "DTSTART;VALUE=DATE:20261207\nRRULE:FREQ=WEEKLY;COUNT=4\nSUMMARY:Leave";
     private static final String RANGE = "RECURRENCE-ID;VALUE=DATE;RANGE=THISANDFUTURE:";
 

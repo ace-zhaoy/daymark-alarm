@@ -14,6 +14,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.TreeSet;
+import java.util.function.Predicate;
 
 import hk.daymark.clock.logic.DateRules;
 import hk.daymark.clock.logic.HkOfficial;
@@ -84,18 +85,19 @@ public final class Store {
                 ensureBootPlanUpToDate(ctx, state, sp.getLong("version", 0L));
             }
             acknowledgeReceipts(ctx, book);
+            state.storageVersion = sp.getLong("version", 0L);
             return state;
         }
     }
 
-    public static void saveState(Context ctx, State state) {
+    /** Apply a short edit to the latest credential state under the same lock as alarm delivery. */
+    public static boolean editState(Context ctx, Predicate<State> edit) {
         synchronized (LOCK) {
-            state.normalize();
-            if (!isUserUnlocked(ctx)) {
-                saveBootPlan(ctx, state, getBootVersion(ctx) + 1);
-                return;
-            }
-            saveCredentialState(ctx, state);
+            if (!isUserUnlocked(ctx)) return false;
+            State current = loadCredentialState(ctx);
+            if (!edit.test(current)) return false;
+            current.normalize();
+            return saveCredentialState(ctx, current);
         }
     }
 
@@ -143,6 +145,7 @@ public final class Store {
             }
             plan.normalize();
             loadTicketBook(ctx).applyReceipts(plan);
+            plan.storageVersion = sp.getLong("version", 0L);
             return plan;
         }
     }

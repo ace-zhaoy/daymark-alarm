@@ -14,7 +14,11 @@ public class SharedLeaveEditTest {
         State saved;
 
         @Override public State state() { return current; }
-        @Override public void saveAndReconcile() { saved = current.copy(); }
+        @Override public boolean saveAndReconcileKeepingAnchor(Object tag, java.util.function.Predicate<State> edit) {
+            if (!edit.test(current)) return false;
+            saved = current.copy();
+            return true;
+        }
         @Override public void popScreen() {}
         @Override public void showToast(String text) {}
     }

@@ -153,7 +153,7 @@ public final class SettingsTab {
         }
     }
 
-    private static String crescendoSummary(Context ctx) {
+    public static String crescendoSummary(Context ctx) {
         String mode = Prefs.getCrescendoMode(ctx);
         if (Prefs.CRESCENDO_ON.equals(mode)) {
             return ctx.getString(R.string.crescendo_on);

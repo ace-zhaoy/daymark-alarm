@@ -4,6 +4,10 @@ import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.app.TimePickerDialog;
 import android.content.Context;
+import android.net.Uri;
+import android.os.Bundle;
+
+import hk.daymark.clock.data.Store;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.text.format.DateFormat;
@@ -284,7 +288,7 @@ public class AlarmEditorScreen implements NavHost.Screen {
         }
 
         // 7. "保存后预览" panel
-        Alarm previewProbe = DateRules.prepareSave(previous, draft, state, now, zone);
+        Alarm previewProbe = DateRules.prepareEditorSave(previous, draft, state.findAlarm(draft.id), state, now, zone);
         previewProbe.enabled = true;
         DateRules.NextOccurrence next = DateRules.nextOccurrence(previewProbe, state, now, zone);
         DateRules.SkippedBefore skipped = next != null ? next.skippedBefore
@@ -462,6 +466,58 @@ public class AlarmEditorScreen implements NavHost.Screen {
                 .show();
     }
 
+    private AlarmEditorScreen(NavHost host, Bundle saved) {
+        this.host = host;
+        previous = Store.gson().fromJson(saved.getString("previous"), Alarm.class);
+        draft = Store.gson().fromJson(saved.getString("draft"), Alarm.class);
+        manualOnceDate = saved.getBoolean("manualDate");
+        customModeSelected = saved.getBoolean("customMode");
+    }
+
+    private static String formJson(Alarm alarm) {
+        if (alarm == null) return null;
+        Alarm form = alarm.copy();
+        form.history.clear();
+        form.rearmedDates.clear();
+        return Store.gson().toJson(form);
+    }
+
+    @Override public Bundle saveNavigation() {
+        Bundle saved = NavHost.Screen.page("alarm");
+        saved.putString("previous", formJson(previous));
+        saved.putString("draft", formJson(draft));
+        saved.putBoolean("manualDate", manualOnceDate);
+        saved.putBoolean("customMode", customModeSelected);
+        return saved;
+    }
+
+    public static NavHost.Screen restore(NavHost host, Bundle saved) {
+        String page = saved.getString("page", "");
+        if ("alarm".equals(page)) return new AlarmEditorScreen(host, saved);
+        AlarmEditorScreen editor = host.alarmEditor();
+        if (editor == null) return null;
+        if ("sound".equals(page)) return editor.new SoundSnoozeScreen();
+        if ("alarmSources".equals(page)) return editor.new AlarmSourcesScreen();
+        return null;
+    }
+
+    public void acceptTone(Uri uri) {
+        draft.tone = uri == null ? "" : uri.toString();
+        host.refreshUi();
+    }
+
+    Alarm draftAlarm() { return draft; }
+
+    void applyImportedSource(String id, boolean selected) {
+        if (selected) draft.sources.add(id);
+        else draft.sources.remove(id);
+        if (previous != null) {
+            if (selected) previous.sources.add(id);
+            else previous.sources.remove(id);
+        }
+        recomputeOnceDateIfAuto();
+    }
+
     private void confirmDelete() {
         if (previous == null) return;
         Context ctx = host.activity();
@@ -469,9 +525,7 @@ public class AlarmEditorScreen implements NavHost.Screen {
                 .setTitle(R.string.remove_alarm)
                 .setMessage(Ui.formatTime(ctx, previous.hour, previous.minute) + " · " + Ui.alarmLabel(ctx, previous))
                 .setPositiveButton(R.string.confirm_delete, (d, w) -> {
-                    State st = host.state();
-                    st.alarms.removeIf(a -> previous.id.equals(a.id));
-                    host.saveAndReconcile();
+                    host.saveAndReconcile(st -> st.alarms.removeIf(a -> previous.id.equals(a.id)));
                     host.popScreen();
                 })
                 .setNegativeButton(R.string.cancel, null)
@@ -521,7 +575,6 @@ public class AlarmEditorScreen implements NavHost.Screen {
 
     private void commitSave() {
         Context ctx = host.activity();
-        State st = host.state();
         if (draft.label == null || draft.label.trim().isEmpty()) {
             draft.label = ctx.getString(R.string.default_label);
         } else {
@@ -531,30 +584,24 @@ public class AlarmEditorScreen implements NavHost.Screen {
         if (draft.isOnce()) {
             draft.enabled = true;
         }
-        Alarm finalAlarm = DateRules.prepareSave(previous, draft, st, Instant.now(), ZoneId.systemDefault());
-        if (previous == null) {
-            st.alarms.add(finalAlarm);
-        } else {
-            boolean replaced = false;
-            for (int i = 0; i < st.alarms.size(); i++) {
-                if (previous.id.equals(st.alarms.get(i).id)) {
-                    st.alarms.set(i, finalAlarm);
-                    replaced = true;
-                    break;
-                }
-            }
-            if (!replaced) st.alarms.add(finalAlarm);
-        }
-
-        host.requestNotificationPermissionIfNeeded();
-        host.saveAndReconcile();
-        host.showToast(ctx.getString(R.string.alarm_set));
+        boolean saved = host.saveAndReconcile(st -> {
+            Alarm live = previous == null ? null : st.findAlarm(previous.id);
+            if (previous != null && live == null) return false;
+            Alarm finalAlarm = DateRules.prepareEditorSave(previous, draft, live, st, Instant.now(), ZoneId.systemDefault());
+            if (live == null) st.alarms.add(finalAlarm);
+            else st.alarms.set(st.alarms.indexOf(live), finalAlarm);
+            return true;
+        });
+        if (saved) host.requestNotificationPermissionIfNeeded();
+        host.showToast(ctx.getString(saved ? R.string.alarm_set : R.string.occurrence_changed));
         host.popScreen();
     }
 
     // ---- Child Screen 1: Sound & Snooze (08-声音与贪睡, 09-系统铃声选择) ----
 
     private class SoundSnoozeScreen implements NavHost.Screen {
+        @Override public Bundle saveNavigation() { return NavHost.Screen.page("sound"); }
+
         private final ToneHelper.PreviewPlayer previewPlayer = new ToneHelper.PreviewPlayer();
 
         @Override
@@ -690,10 +737,7 @@ public class AlarmEditorScreen implements NavHost.Screen {
                     })
                     .setNeutralButton(R.string.more_alarm_tones, (d, w) -> {
                         previewPlayer.stop();
-                        host.launchRingtonePicker(draft.tone, uri -> {
-                            draft.tone = uri != null ? uri.toString() : "";
-                            host.refreshUi();
-                        });
+                        host.launchRingtonePicker(draft.tone, AlarmEditorScreen.this::acceptTone);
                     })
                     .setNegativeButton(R.string.cancel, (d, w) -> previewPlayer.stop())
                     .setPositiveButton(R.string.done, (d, w) -> {
@@ -711,6 +755,8 @@ public class AlarmEditorScreen implements NavHost.Screen {
     // ---- Child Screen 2: Alarm Holiday Sources & Private Leaves (10-闹钟的假期清单) ----
 
     private class AlarmSourcesScreen implements NavHost.Screen {
+        @Override public Bundle saveNavigation() { return NavHost.Screen.page("alarmSources"); }
+
         @Override
         public View buildView() {
             Context ctx = host.activity();

@@ -3,12 +3,14 @@ package hk.daymark.clock.ui;
 import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Bundle;
 import android.view.View;
 
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import hk.daymark.clock.model.Alarm;
 import hk.daymark.clock.model.Leave;
@@ -20,11 +22,13 @@ public interface NavHost {
 
     State state();
 
-    void saveAndReconcile();
-
-    default void saveAndReconcileKeepingAnchor(Object anchorTag) {
-        saveAndReconcile();
+    default boolean saveAndReconcile(Predicate<State> edit) {
+        return saveAndReconcileKeepingAnchor(null, edit);
     }
+
+    boolean saveAndReconcileKeepingAnchor(Object anchorTag, Predicate<State> edit);
+
+    boolean isCurrentScreen(Screen screen);
 
     void refreshUi();
 
@@ -56,6 +60,8 @@ public interface NavHost {
 
     void openImportPhone(Source existingSource, String preselectedAlarmId);
 
+    AlarmEditorScreen alarmEditor();
+
     void openImportPreview(ImportDraft draft);
 
     void openSourceDetail(String sourceId);
@@ -77,6 +83,14 @@ public interface NavHost {
     interface Screen {
         View buildView();
 
+        default Bundle saveNavigation() { return null; }
+
+        static Bundle page(String name) {
+            Bundle saved = new Bundle();
+            saved.putString("page", name);
+            return saved;
+        }
+
         default void onResume() {
         }
 
@@ -89,6 +103,8 @@ public interface NavHost {
     }
 
     class ImportDraft {
+        public boolean refreshOnly;
+        public String editorAlarmId;
         public String existingSourceId; // null if new
         public long expectedPrevUpdated;
         public String kind; // url, file, phone

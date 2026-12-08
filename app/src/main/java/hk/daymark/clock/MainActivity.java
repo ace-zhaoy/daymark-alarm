@@ -29,6 +29,7 @@ import androidx.core.content.ContextCompat;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.function.Predicate;
 import java.util.ArrayDeque;
 import java.util.Deque;
 
@@ -78,7 +79,6 @@ public class MainActivity extends Activity implements NavHost {
 
     private String lastRootSignature = null;
     private int lastBottomNavTab = -1;
-    private boolean pendingCalendarTickRefresh = false;
 
     private UriCallback pendingRingtoneCb;
     private UriCallback pendingDocCb;
@@ -91,29 +91,14 @@ public class MainActivity extends Activity implements NavHost {
             String act = intent.getAction();
             if (Intent.ACTION_TIME_TICK.equals(act)) {
                 AlarmScheduler.reconcile(MainActivity.this, false);
-                if (backStack.isEmpty()) {
-                    State fresh = Store.loadState(MainActivity.this);
-                    String sig = computeRootSignature(currentTab, fresh);
-                    if (sig.equals(lastRootSignature)) {
-                        return;
-                    }
-                    if (currentTab == 1 && calendarTab.isInteracting()) {
-                        pendingCalendarTickRefresh = true;
-                        calendarTab.runWhenIdle(() -> {
-                            if (pendingCalendarTickRefresh && backStack.isEmpty() && currentTab == 1) {
-                                pendingCalendarTickRefresh = false;
-                                state = Store.loadState(MainActivity.this);
-                                renderPreservingScroll(null);
-                            }
-                        });
-                    } else {
-                        state = fresh;
-                        renderPreservingScroll(null);
-                    }
-                }
+                if (backStack.isEmpty()) refreshRoot(Store.loadState(MainActivity.this));
             } else if (AlarmScheduler.ACTION_ACTIVE_CHANGED.equals(act)) {
-                state = Store.loadState(MainActivity.this);
-                renderPreservingScroll(null);
+                State fresh = Store.loadState(MainActivity.this);
+                if (backStack.isEmpty()) refreshRoot(fresh);
+                else {
+                    state = fresh;
+                    renderPreservingScroll(null);
+                }
             }
         }
     };
@@ -153,7 +138,10 @@ public class MainActivity extends Activity implements NavHost {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         setContentView(root);
+        restoreNavigation(savedInstanceState);
         render();
+        int scroll = backStack.isEmpty() ? tabScrollY[currentTab] : backStack.peek().scrollY;
+        applyScrollBeforeDraw(scroll, null, null);
         if (savedInstanceState == null && BuildConfig.ENABLE_IN_APP_UPDATE) {
             AppUpdater.checkOnColdStart(this);
         }
@@ -179,11 +167,7 @@ public class MainActivity extends Activity implements NavHost {
             backStack.peek().screen.onResume();
             renderPreservingScroll(null);
         } else {
-            String sig = computeRootSignature(currentTab, fresh);
-            if (!sig.equals(lastRootSignature)) {
-                state = fresh;
-                renderPreservingScroll(null);
-            }
+            refreshRoot(fresh);
         }
     }
 
@@ -208,6 +192,34 @@ public class MainActivity extends Activity implements NavHost {
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putInt(KEY_TAB, currentTab);
+        captureCurrentScrollY();
+        outState.putIntArray("tabScroll", tabScrollY.clone());
+        java.util.ArrayList<Bundle> pages = new java.util.ArrayList<>();
+        java.util.Iterator<ScreenEntry> entries = backStack.descendingIterator();
+        while (entries.hasNext()) {
+            ScreenEntry entry = entries.next();
+            Bundle saved = entry.screen.saveNavigation();
+            if (saved == null) break;
+            saved.putInt("scroll", entry.scrollY);
+            pages.add(saved);
+        }
+        outState.putParcelableArrayList("pages", pages);
+    }
+
+    private void restoreNavigation(Bundle saved) {
+        if (saved == null) return;
+        int[] scroll = saved.getIntArray("tabScroll");
+        if (scroll != null && scroll.length == tabScrollY.length) System.arraycopy(scroll, 0, tabScrollY, 0, scroll.length);
+        java.util.ArrayList<Bundle> pages = saved.getParcelableArrayList("pages");
+        if (pages == null) return;
+        for (Bundle page : pages) {
+            Screen screen = AlarmEditorScreen.restore(this, page);
+            if (screen == null) screen = ImportScreens.restore(this, page);
+            if (screen == null) break;
+            ScreenEntry entry = new ScreenEntry(screen);
+            entry.scrollY = page.getInt("scroll");
+            backStack.push(entry);
+        }
     }
 
     @Override
@@ -227,12 +239,24 @@ public class MainActivity extends Activity implements NavHost {
         super.onBackPressed();
     }
 
+    private void refreshRoot(State fresh) {
+        if (computeRootSignature(currentTab, fresh).equals(lastRootSignature)) return;
+        if (currentTab == 1 && calendarTab.isInteracting()) {
+            calendarTab.runWhenIdle(() -> {
+                if (backStack.isEmpty() && currentTab == 1) refreshRoot(Store.loadState(this));
+            });
+            return;
+        }
+        state = fresh;
+        renderPreservingScroll(null);
+    }
+
     private String computeRootSignature(int tab, State st) {
         String base = DateRules.rootDisplaySignature(
                 tab,
                 st,
                 Store.loadTicketBook(this),
-                Store.getStateVersion(this),
+                st.storageVersion,
                 DateFormat.is24HourFormat(this),
                 Instant.now(),
                 ZoneId.systemDefault()
@@ -247,7 +271,7 @@ public class MainActivity extends Activity implements NavHost {
                     + AlarmScheduler.canScheduleExact(this) + "|"
                     + AlarmScheduler.areNotificationsEnabled(this) + "|"
                     + AlarmScheduler.checkLockDisplay(this).name() + "|"
-                    + Prefs.getCrescendoMode(this) + "|"
+                    + SettingsTab.crescendoSummary(this) + "|"
                     + Prefs.getLang(this);
         }
         return base;
@@ -469,20 +493,18 @@ public class MainActivity extends Activity implements NavHost {
     }
 
     @Override
-    public void saveAndReconcile() {
-        saveAndReconcileKeepingAnchor(null);
+    public boolean saveAndReconcileKeepingAnchor(Object anchorTag, Predicate<State> edit) {
+        boolean saved = Store.editState(this, edit);
+        if (saved) AlarmScheduler.reconcile(this, false);
+        state = Store.loadState(this);
+        lastRootSignature = null;
+        renderPreservingScroll(anchorTag);
+        return saved;
     }
 
     @Override
-    public void saveAndReconcileKeepingAnchor(Object anchorTag) {
-        Store.saveState(this, state());
-        long verBefore = Store.getStateVersion(this);
-        AlarmScheduler.reconcile(this, false);
-        if (Store.getStateVersion(this) != verBefore) {
-            state = Store.loadState(this);
-        }
-        lastRootSignature = null;
-        renderPreservingScroll(anchorTag);
+    public boolean isCurrentScreen(Screen screen) {
+        return !isFinishing() && !isDestroyed() && !backStack.isEmpty() && backStack.peek().screen == screen;
     }
 
     @Override
@@ -509,7 +531,6 @@ public class MainActivity extends Activity implements NavHost {
             captureCurrentScrollY();
         }
         currentTab = tabIndex;
-        pendingCalendarTickRefresh = false;
         lastRootSignature = null;
         while (!backStack.isEmpty()) {
             ScreenEntry entry = backStack.pop();
@@ -607,6 +628,14 @@ public class MainActivity extends Activity implements NavHost {
     }
 
     @Override
+    public AlarmEditorScreen alarmEditor() {
+        for (ScreenEntry entry : backStack) {
+            if (entry.screen instanceof AlarmEditorScreen) return (AlarmEditorScreen) entry.screen;
+        }
+        return null;
+    }
+
+    @Override
     public void openImportPreview(ImportDraft draft) {
         pushScreen(new ImportScreens.ImportPreviewScreen(this, draft));
     }
@@ -677,6 +706,7 @@ public class MainActivity extends Activity implements NavHost {
         if (requestCode == REQ_RINGTONE) {
             UriCallback cb = pendingRingtoneCb;
             pendingRingtoneCb = null;
+            if (cb == null && alarmEditor() != null) cb = alarmEditor()::acceptTone;
             if (resultCode == RESULT_OK && data != null && cb != null) {
                 Uri picked = data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI);
                 cb.onResult(picked);
@@ -684,6 +714,9 @@ public class MainActivity extends Activity implements NavHost {
         } else if (requestCode == REQ_OPEN_DOC) {
             UriCallback cb = pendingDocCb;
             pendingDocCb = null;
+            if (cb == null && !backStack.isEmpty() && backStack.peek().screen instanceof ImportScreens.ImportFileScreen) {
+                cb = ((ImportScreens.ImportFileScreen) backStack.peek().screen)::acceptDocument;
+            }
             if (resultCode == RESULT_OK && data != null && cb != null) {
                 cb.onResult(data.getData());
             }

@@ -22,6 +22,8 @@ public final class UpdateInstaller {
     private UpdateInstaller() {
     }
 
+    static boolean isPending(File file) { return file.equals(pendingInstallFile); }
+
     public static boolean installOrRequestPermission(Activity activity, File apkFile) {
         if (activity == null || apkFile == null || !apkFile.exists()) return false;
         if (Build.VERSION.SDK_INT >= 26 && !activity.getPackageManager().canRequestPackageInstalls()) {

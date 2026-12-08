@@ -45,6 +45,38 @@ public class AlarmSchedulerRegressionTest {
                 ZoneOffset.UTC, boot, clockChange);
     }
 
+    @Test
+    public void skippingAFutureRegularDayPreservesCurrentPlaybackAndUndo() {
+        Alarm alarm = addAlarm(Alarm.MASK_DAILY);
+        reconcile(DUE - 1000);
+        Ticket current = regular(alarm);
+        book.activate(current, alarm, DUE, 990_000);
+        Instant now = Instant.ofEpochMilli(DUE + 1000);
+        assertTrue(DateRules.skipNext(alarm, state, book, now, ZoneOffset.UTC));
+        reconcile(now.toEpochMilli());
+        assertSame(current, book.active.get(current.token));
+        assertTrue(DateRules.undoSkip(alarm, book, now, ZoneOffset.UTC));
+        reconcile(now.toEpochMilli());
+        assertSame(current, book.active.get(current.token));
+        alarm.overrides.put(DAY, false);
+        reconcile(now.toEpochMilli());
+        assertTrue(book.active.isEmpty());
+    }
+
+    @Test
+    public void ringingTimeoutUsesElapsedTimeAcrossWallClockChanges() {
+        Alarm alarm = addAlarm(Alarm.MASK_DAILY);
+        reconcile(DUE - 1000);
+        Ticket active = regular(alarm);
+        book.activate(active, alarm, DUE, 50_000);
+        AlarmScheduler.prepareTickets(null, state, book, DUE + 3_600_000L, 55_000,
+                ZoneOffset.UTC, false, true);
+        assertSame(active, book.active.get(active.token));
+        AlarmScheduler.prepareTickets(null, state, book, DUE - 3_600_000L, 50_000 + AlarmScheduler.AUTO_STOP_MS,
+                ZoneOffset.UTC, false, true);
+        assertTrue(book.active.isEmpty());
+    }
+
     private Ticket regular(Alarm alarm) {
         return book.pending.get(Ticket.regularKey(alarm.id));
     }
@@ -68,7 +100,7 @@ public class AlarmSchedulerRegressionTest {
         assertEquals(DateRules.triggerTime(boot.findAlarm(work.id),date,ZoneOffset.UTC).toInstant().toEpochMilli(),moved.due);
         assertSame(independent,regular(other));
         assertTrue(independent.registered);
-        book.activate(moved,work,moved.due);
+        book.activate(moved,work,moved.due, 0L);
         reconcile(moved.due + 1);
         assertEquals(DUE + 86_400_000L,regular(work).due);
         assertEquals("fired",work.history.get(DAY));
@@ -131,7 +163,7 @@ public class AlarmSchedulerRegressionTest {
         otherTicket.registered = true;
         Ticket firing = regular(once);
         State unlocked = state.copy();
-        book.activate(firing, once, DUE);
+        book.activate(firing, once, DUE, 0L);
         assertTrue(book.applyReceipts(unlocked));
         book.receipts.clear();
         Alarm live = unlocked.findAlarm(once.id);
@@ -159,7 +191,7 @@ public class AlarmSchedulerRegressionTest {
         plan(unlocked, book, beforeNap.toEpochMilli(), false, false);
         assertTrue(live.enabled);
         assertTrue(DateRules.undoSkip(live, book, beforeNap, ZoneOffset.UTC));
-        book.activate(nap, live, nap.due);
+        book.activate(nap, live, nap.due, 0L);
         assertTrue(book.receipts.isEmpty());
         plan(unlocked, book, nap.due + 1, false, false);
         assertSame(nap, book.active.get(nap.token));
@@ -176,8 +208,8 @@ public class AlarmSchedulerRegressionTest {
         Alarm extra = addAlarm(Alarm.MASK_ONCE);
         extra.overrides.put("2026-12-09", true);
         reconcile(DUE - 1000);
-        book.activate(regular(once), once, DUE);
-        book.activate(regular(extra), extra, DUE);
+        book.activate(regular(once), once, DUE, 0L);
+        book.activate(regular(extra), extra, DUE, 0L);
         reconcile(DUE + AlarmScheduler.AUTO_STOP_MS);
         assertFalse(once.enabled);
         assertTrue(book.active.isEmpty());
@@ -222,7 +254,7 @@ public class AlarmSchedulerRegressionTest {
         Alarm daily = addAlarm(Alarm.MASK_DAILY);
         Alarm manual = addAlarm(Alarm.MASK_ONCE);
         reconcile(DUE - 60_000);
-        book.activate(regular(manual), manual, DUE);
+        book.activate(regular(manual), manual, DUE, 0L);
         manual.enabled = false;
         plan(state, book, DUE + 1000, false, true);
         assertEquals("missed", daily.history.get(DAY));

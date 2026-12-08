@@ -114,26 +114,23 @@ final class OccurrenceScreen implements NavHost.Screen {
     }
 
     private void save(boolean confirmedException) {
-        State state = host.state();
-        Alarm a = state.findAlarm(alarmId);
-        Instant now = Instant.now();
-        ZoneId zone = ZoneId.systemDefault();
-        boolean saved;
-        if (reuse) {
+        boolean saved = host.saveAndReconcileKeepingAnchor(AlarmsTab.alarmCardAnchorTag(alarmId), state -> {
+            Alarm a = state.findAlarm(alarmId);
+            Instant now = Instant.now();
+            ZoneId zone = ZoneId.systemDefault();
+            if (!reuse) return DateRules.changeNextTime(a, state, date, hour, minute, now, zone);
             Alarm replacement = DateRules.reuseOnce(a, state, date, hour, minute,
                     a != null && confirmedException && ruleSkips(a, state), now, zone);
-            saved = replacement != null;
-            if (saved) state.alarms.set(state.alarms.indexOf(a), replacement);
-        } else {
-            saved = DateRules.changeNextTime(a, state, date, hour, minute, now, zone);
-        }
+            if (replacement == null) return false;
+            state.alarms.set(state.alarms.indexOf(a), replacement);
+            return true;
+        });
         if (!saved) {
             host.showToast(host.activity().getString(R.string.occurrence_changed));
             host.refreshUi();
             return;
         }
         host.requestNotificationPermissionIfNeeded();
-        host.saveAndReconcileKeepingAnchor(AlarmsTab.alarmCardAnchorTag(alarmId));
         host.popScreen();
     }
 }

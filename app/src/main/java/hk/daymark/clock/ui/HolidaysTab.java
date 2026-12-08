@@ -209,10 +209,12 @@ public final class HolidaysTab {
                 Ui.addSwitchRow(ctx, folCard,
                         ctx.getString(R.string.follow_official), ctx.getString(R.string.network_period),
                         hk.follow, ctx.getString(R.string.follow_official), (btn, checked) -> {
-                            Source liveHk = host.state().sources.get(Source.HK_ID);
-                            if (liveHk != null) {
+                            if (host.saveAndReconcile(current -> {
+                                Source liveHk = current.sources.get(Source.HK_ID);
+                                if (liveHk == null) return false;
                                 liveHk.follow = checked;
-                                host.saveAndReconcile();
+                                return true;
+                            })) {
                                 RefreshJob.scheduleAll(ctx);
                             }
                         });
@@ -292,38 +294,45 @@ public final class HolidaysTab {
 
         private void triggerRefresh() {
             Context ctx = host.activity();
+            Source original = host.state().sources.get(Source.HK_ID);
+            if (original == null) return;
+            long expectedUpdated = original.updated;
             loading = true;
             lastError = "";
             host.refreshUi();
-            Executors.newSingleThreadExecutor().execute(() -> {
+            new Thread(() -> {
                 try {
                     Source latest = HkOfficial.fetchLatestOfficial(System.currentTimeMillis());
                     host.activity().runOnUiThread(() -> {
                         loading = false;
-                        State st = host.state();
-                        Source cur = st.sources.get(Source.HK_ID);
-                        if (cur != null) latest.follow = cur.follow;
-                        st.sources.put(Source.HK_ID, latest);
+                        if (!host.isCurrentScreen(this)) return;
                         if (!latest.years.contains(selectedYear) && !latest.years.isEmpty()) {
                             selectedYear = latest.years.iterator().next();
                         }
-                        host.saveAndReconcile();
-                        host.showToast(ctx.getString(R.string.refresh_ok));
+                        boolean saved = host.saveAndReconcile(current -> {
+                            Source cur = current.sources.get(Source.HK_ID);
+                            if (cur == null || cur.updated != expectedUpdated) return false;
+                            latest.follow = cur.follow;
+                            current.sources.put(Source.HK_ID, latest);
+                            return true;
+                        });
+                        host.showToast(ctx.getString(saved ? R.string.refresh_ok : R.string.stale));
                     });
                 } catch (HkOfficial.FetchException fe) {
                     String errMsg = RefreshJob.formatFetchError(ctx, fe);
                     host.activity().runOnUiThread(() -> {
                         loading = false;
+                        if (!host.isCurrentScreen(this)) return;
                         lastError = errMsg;
-                        Source cur = host.state().sources.get(Source.HK_ID);
-                        if (cur != null) {
+                        host.saveAndReconcile(current -> {
+                            Source cur = current.sources.get(Source.HK_ID);
+                            if (cur == null || cur.updated != expectedUpdated) return false;
                             cur.error = errMsg;
-                            host.saveAndReconcile();
-                        }
-                        host.refreshUi();
+                            return true;
+                        });
                     });
                 }
-            });
+            }, "daymark-refresh-official").start();
         }
     }
 
@@ -384,13 +393,14 @@ public final class HolidaysTab {
                     Ui.addSwitchRow(ctx, alCard, Ui.alarmLabel(ctx, a),
                             Ui.formatTime(ctx, a.hour, a.minute),
                             a.usesShared(), Ui.alarmLabel(ctx, a), (btn, checked) -> {
-                                Alarm live = host.state().findAlarm(alarmId);
-                                if (live != null) {
+                                host.saveAndReconcile(current -> {
+                                    Alarm live = current.findAlarm(alarmId);
+                                    if (live == null) return false;
                                     if (checked) live.sources.add(Source.SHARED_ID);
                                     else live.sources.remove(Source.SHARED_ID);
                                     live.scheduleVersion++;
-                                    host.saveAndReconcile();
-                                }
+                                    return true;
+                                });
                             });
                 }
                 col.addView(alCard);
@@ -683,25 +693,23 @@ public final class HolidaysTab {
             }
             String trimmedReason = reason != null ? reason.trim() : "";
             if (saveToShared) {
-                State st = host.state();
-                Leave target;
-                if (existing != null) {
-                    target = st.findSharedLeave(existing.id);
-                    if (target == null) {
-                        host.showToast(ctx.getString(R.string.leave_gone));
-                        host.popScreen();
-                        return;
-                    }
-                } else {
-                    target = new Leave(draftScope.id, fromDate, toDate, trimmedReason);
-                    st.shared.add(target);
-                }
-                target.from = fromDate;
-                target.to = toDate;
-                target.name = trimmedReason;
-                target.alarmChoices = new LinkedHashMap<>(draftScope.alarmChoices);
                 if (contextAlarm == null && impact != null) savedSummary = impactText(ctx, impact);
-                host.saveAndReconcile();
+                boolean saved = host.saveAndReconcile(st -> {
+                    Leave target = existing == null ? new Leave(draftScope.id, fromDate, toDate, trimmedReason)
+                            : st.findSharedLeave(existing.id);
+                    if (target == null) return false;
+                    if (existing == null) st.shared.add(target);
+                    target.from = fromDate;
+                    target.to = toDate;
+                    target.name = trimmedReason;
+                    target.alarmChoices = new LinkedHashMap<>(draftScope.alarmChoices);
+                    return true;
+                });
+                if (!saved) {
+                    host.showToast(ctx.getString(R.string.leave_gone));
+                    host.popScreen();
+                    return;
+                }
             } else if (contextAlarm != null) {
                 if (existing != null) {
                     existing.from = fromDate;
@@ -718,8 +726,7 @@ public final class HolidaysTab {
         private void deleteLeave() {
             if (existing == null) return;
             if (saveToShared) {
-                host.state().shared.removeIf(l -> existing.id.equals(l.id));
-                host.saveAndReconcile();
+                host.saveAndReconcile(st -> st.shared.removeIf(l -> existing.id.equals(l.id)));
             } else if (contextAlarm != null) {
                 contextAlarm.leaves.removeIf(l -> existing.id.equals(l.id));
             }

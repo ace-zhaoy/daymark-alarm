@@ -9,6 +9,7 @@ public class Ticket {
     public String token;
     public long due;
     public long started;
+    public long startedElapsed;
     public int volume;
     public int delay;
     public boolean vibrating;
@@ -54,6 +55,11 @@ public class Ticket {
         return true;
     }
 
+    public long ringingAge(long nowWall, long nowElapsed) {
+        // Older tickets only have a wall-clock start. A reboot clears all active tickets.
+        return Math.max(0L, startedElapsed > 0 ? nowElapsed - startedElapsed : nowWall - started);
+    }
+
     public Ticket copy() {
         Ticket c = new Ticket();
         c.alarm = alarm;
@@ -64,6 +70,7 @@ public class Ticket {
         c.token = token;
         c.due = due;
         c.started = started;
+        c.startedElapsed = startedElapsed;
         c.volume = volume;
         c.delay = delay;
         c.vibrating = vibrating;

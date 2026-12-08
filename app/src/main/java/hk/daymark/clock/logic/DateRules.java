@@ -476,6 +476,30 @@ public final class DateRules {
         return saved;
     }
 
+    /** Save the form's choices over the alarm that exists when the user presses Save. */
+    public static Alarm prepareEditorSave(Alarm original, Alarm draft, Alarm live, State state, Instant now, ZoneId zone) {
+        if (original == null || live == null) return prepareSave(null, draft, state, now, zone);
+        Alarm edited = draft.copy();
+        edited.history = new TreeMap<>(live.history);
+        edited.rearmedDates = new LinkedHashSet<>(live.rearmedDates);
+        edited.occurrenceTimes = new TreeMap<>(live.occurrenceTimes);
+        edited.undoDate = live.undoDate;
+        edited.undoChoice = live.undoChoice;
+        edited.scheduleVersion = live.scheduleVersion;
+        edited.sources = new LinkedHashSet<>(live.sources);
+        for (String id : original.sources) if (!draft.sources.contains(id)) edited.sources.remove(id);
+        for (String id : draft.sources) if (!original.sources.contains(id)) edited.sources.add(id);
+        edited.sources.removeIf(id -> !Source.SHARED_ID.equals(id) && !state.sources.containsKey(id));
+        edited.overrides = new TreeMap<>(live.overrides);
+        for (Map.Entry<String, Boolean> entry : draft.overrides.entrySet()) {
+            if (!Objects.equals(original.overrides.get(entry.getKey()), entry.getValue())) {
+                edited.overrides.put(entry.getKey(), entry.getValue());
+            }
+        }
+        if (!draft.isOnce() && draft.enabled == original.enabled) edited.enabled = live.enabled;
+        return prepareSave(live, edited, state, now, zone);
+    }
+
     private static boolean leavesChanged(List<Leave> a, List<Leave> b) {
         if (a.size() != b.size()) return true;
         for (int i = 0; i < a.size(); i++) {
@@ -548,7 +572,6 @@ public final class DateRules {
             alarm.undoDate = dk;
             alarm.undoChoice = alarm.overrides.get(dk);
             alarm.overrides.put(dk, Boolean.FALSE);
-            alarm.scheduleVersion++;
             return true;
         }
         return false;
@@ -574,7 +597,6 @@ public final class DateRules {
             } else {
                 alarm.overrides.put(dk, prev);
             }
-            alarm.scheduleVersion++;
             return true;
         }
         return false;

@@ -24,7 +24,14 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 import hk.daymark.clock.BuildConfig;
@@ -49,6 +56,8 @@ public final class AppUpdater {
     private static final Gson GSON = new Gson();
     private static final AtomicBoolean COLD_START_CHECKED = new AtomicBoolean(false);
     private static final AtomicBoolean MANUAL_BUSY = new AtomicBoolean(false);
+    private static final AtomicReference<AtomicBoolean> ACTIVE_DOWNLOAD = new AtomicReference<>();
+    private static final Set<File> ACTIVE_PARTS = ConcurrentHashMap.newKeySet();
 
     private AppUpdater() {
     }
@@ -260,8 +269,48 @@ public final class AppUpdater {
         builder.show();
     }
 
+    static AtomicBoolean beginDownload() {
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        return ACTIVE_DOWNLOAD.compareAndSet(null, cancelled) ? cancelled : null;
+    }
+
+    static void cancelDownload(AtomicBoolean cancelled) {
+        cancelled.set(true);
+        ACTIVE_DOWNLOAD.compareAndSet(cancelled, null);
+    }
+
+    static boolean completeDownload(AtomicBoolean cancelled) {
+        return ACTIVE_DOWNLOAD.compareAndSet(cancelled, null) && !cancelled.get();
+    }
+
+    private static boolean claimCompletion(Activity activity, AlertDialog dialog, AtomicBoolean cancelled) {
+        boolean current = completeDownload(cancelled);
+        if (!isAlive(activity)) return false;
+        dismissQuietly(dialog);
+        return current;
+    }
+
+    private static void finishDownload(Activity activity, AlertDialog dialog, AtomicBoolean cancelled, Runnable action) {
+        activity.runOnUiThread(() -> {
+            if (claimCompletion(activity, dialog, cancelled)) action.run();
+        });
+    }
+
+    static void cleanDownloadCache(File dir, File target, long now) {
+        File[] entries = dir.listFiles();
+        if (entries == null) return;
+        long cutoff = now - TimeUnit.DAYS.toMillis(7);
+        for (File file : entries) {
+            if (file.equals(target) || ACTIVE_PARTS.contains(file) || UpdateInstaller.isPending(file)) continue;
+            String name = file.getName();
+            if (name.endsWith(".part") || (name.endsWith(".apk") && file.lastModified() < cutoff)) file.delete();
+        }
+    }
+
     private static void startInAppDownload(Activity activity, UpdateInfo info) {
         if (!isAlive(activity)) return;
+        AtomicBoolean cancelled = beginDownload();
+        if (cancelled == null) return;
 
         LinearLayout box = new LinearLayout(activity);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -281,29 +330,24 @@ public final class AppUpdater {
         plp.topMargin = Ui.dp(activity, 12);
         box.addView(pb, plp);
 
-        AtomicBoolean cancelled = new AtomicBoolean(false);
         AlertDialog progressDlg = new AlertDialog.Builder(activity)
                 .setTitle(activity.getString(R.string.update_found_title, info.versionName))
                 .setView(box)
                 .setCancelable(false)
-                .setNegativeButton(R.string.cancel, (d, w) -> cancelled.set(true))
+                .setNegativeButton(R.string.cancel, (d, w) -> {
+                    cancelDownload(cancelled);
+                })
                 .create();
         progressDlg.show();
 
         new Thread(() -> {
             File dir = new File(activity.getCacheDir(), "updates");
-            if (!dir.exists()) {
-                dir.mkdirs();
-            } else {
-                File[] old = dir.listFiles();
-                if (old != null) {
-                    for (File f : old) {
-                        f.delete();
-                    }
-                }
-            }
-            File partFile = new File(dir, "daymark-" + info.versionCode + ".apk.part");
-            File finalFile = new File(dir, "daymark-" + info.versionCode + ".apk");
+            dir.mkdirs();
+            String name = "daymark-" + info.versionCode + "-" + UUID.randomUUID();
+            File partFile = new File(dir, name + ".apk.part");
+            File finalFile = new File(dir, "daymark-" + info.versionCode + "-" + info.sha256.trim().toLowerCase(Locale.ROOT) + ".apk");
+            ACTIVE_PARTS.add(partFile);
+            cleanDownloadCache(dir, finalFile, System.currentTimeMillis());
 
             HttpURLConnection conn = null;
             try {
@@ -361,32 +405,23 @@ public final class AppUpdater {
                 });
 
                 if (!verifySha256(partFile, info.sha256)) {
-                    partFile.delete();
-                    postUi(activity, () -> {
-                        dismissQuietly(progressDlg);
-                        showFailedDialog(activity, info, activity.getString(R.string.update_verify_failed));
-                    });
+                    finishDownload(activity, progressDlg, cancelled,
+                            () -> showFailedDialog(activity, info, activity.getString(R.string.update_verify_failed)));
                     return;
                 }
-
-                if (finalFile.exists()) finalFile.delete();
-                if (!partFile.renameTo(finalFile)) {
-                    throw new IOException("Rename failed");
-                }
-
-                postUi(activity, () -> {
-                    dismissQuietly(progressDlg);
-                    UpdateInstaller.installOrRequestPermission(activity, finalFile);
+                if (cancelled.get()) return;
+                Files.move(partFile.toPath(), finalFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                activity.runOnUiThread(() -> {
+                    if (claimCompletion(activity, progressDlg, cancelled)) {
+                        UpdateInstaller.installOrRequestPermission(activity, finalFile);
+                    }
                 });
             } catch (Exception e) {
-                partFile.delete();
-                if (!cancelled.get()) {
-                    postUi(activity, () -> {
-                        dismissQuietly(progressDlg);
-                        showFailedDialog(activity, info, activity.getString(R.string.update_download_failed));
-                    });
-                }
+                finishDownload(activity, progressDlg, cancelled,
+                        () -> showFailedDialog(activity, info, activity.getString(R.string.update_download_failed)));
             } finally {
+                partFile.delete();
+                ACTIVE_PARTS.remove(partFile);
                 if (conn != null) conn.disconnect();
             }
         }, "daymark-update-dl").start();

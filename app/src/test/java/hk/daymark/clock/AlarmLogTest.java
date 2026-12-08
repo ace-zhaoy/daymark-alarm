@@ -1,9 +1,18 @@
 package hk.daymark.clock;
 
-import org.junit.Test;
+import android.content.Context;
+import android.content.ContextWrapper;
 
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -13,6 +22,26 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class AlarmLogTest {
+    @Rule public TemporaryFolder folder = new TemporaryFolder();
+
+    @Test
+    public void legacyLogAndNextAppendKeepOnlyTheLatest300Events() throws Exception {
+        Context context = new ContextWrapper(null) {
+            @Override public Context createDeviceProtectedStorageContext() { return this; }
+            @Override public File getFilesDir() { return folder.getRoot(); }
+        };
+        File log = folder.newFile("alarm_diag.log");
+        List<String> previous = new ArrayList<>();
+        for (int i = 0; i <= AlarmLog.MAX_LINES; i++) previous.add("event " + i);
+        Files.write(log.toPath(), previous, StandardCharsets.UTF_8);
+
+        assertEquals(previous.subList(1, previous.size()), AlarmLog.readLines(context));
+        AlarmLog.d(context, "TEST", "next event");
+        List<String> stored = Files.readAllLines(log.toPath(), StandardCharsets.UTF_8);
+        assertEquals(AlarmLog.MAX_LINES, stored.size());
+        assertEquals("event 2", stored.get(0));
+        assertTrue(stored.get(stored.size() - 1).endsWith("[TEST] next event"));
+    }
 
     @Test
     public void formatLineAndWall() {

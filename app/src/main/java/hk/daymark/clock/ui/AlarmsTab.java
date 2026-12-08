@@ -417,9 +417,13 @@ public final class AlarmsTab {
                     host.pushScreen(new OccurrenceScreen(host, live, null, ZoneId.systemDefault()));
                     return;
                 }
-                live.enabled = checked;
-                live.scheduleVersion++;
-                host.saveAndReconcileKeepingAnchor(anchorTag);
+                host.saveAndReconcileKeepingAnchor(anchorTag, current -> {
+                    Alarm alarmToChange = current.findAlarm(alarmId);
+                    if (alarmToChange == null || alarmToChange.enabled == checked) return false;
+                    alarmToChange.enabled = checked;
+                    alarmToChange.scheduleVersion++;
+                    return true;
+                });
             }
         });
         top.addView(sw);
@@ -487,10 +491,12 @@ public final class AlarmsTab {
             }));
             if (adjusted && DateRules.triggerTime(day, alarm.hour, alarm.minute, zone).toInstant().isAfter(now)) {
                 actions.addView(cardAction(ctx, R.string.undo_time, v -> {
-                    Alarm live = host.state().findAlarm(alarmId);
-                    if (live != null && DateRules.changeNextTime(live, host.state(), day, live.hour, live.minute, Instant.now(), ZoneId.systemDefault())) {
-                        host.saveAndReconcileKeepingAnchor(anchorTag);
-                    } else host.showToast(ctx.getString(R.string.past_time));
+                    boolean saved = host.saveAndReconcileKeepingAnchor(anchorTag, current -> {
+                        Alarm live = current.findAlarm(alarmId);
+                        return live != null && DateRules.changeNextTime(live, current, day, live.hour, live.minute,
+                                Instant.now(), ZoneId.systemDefault());
+                    });
+                    if (!saved) host.showToast(ctx.getString(R.string.past_time));
                 }));
             }
         }
@@ -500,31 +506,16 @@ public final class AlarmsTab {
             undoBtn.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 6), 0, Ui.dp(ctx, 6));
             undoBtn.setClickable(true);
             undoBtn.setFocusable(true);
-            undoBtn.setOnClickListener(v -> {
-                synchronized (Store.class) {
-                    Alarm live = host.state().findAlarm(alarmId);
-                    TicketBook curBook = Store.loadTicketBook(ctx);
-                    if (live == null || !DateRules.undoSkip(live, curBook, Instant.now(), ZoneId.systemDefault())) return;
-                    Store.saveTicketBook(ctx, curBook);
-                }
-                host.saveAndReconcileKeepingAnchor(anchorTag);
-            });
+            undoBtn.setOnClickListener(v -> host.saveAndReconcileKeepingAnchor(anchorTag,
+                    current -> AlarmScheduler.changeSkip(ctx, current, alarmId, true)));
             actions.addView(undoBtn);
         } else if (hasUpcoming) {
             TextView skipBtn = Ui.text(ctx, ctx.getString(R.string.skip_next), 12, Ui.GREEN, Ui.TF_MEDIUM);
             skipBtn.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 6), 0, Ui.dp(ctx, 6));
             skipBtn.setClickable(true);
             skipBtn.setFocusable(true);
-            skipBtn.setOnClickListener(v -> {
-                synchronized (Store.class) {
-                    State curState = host.state();
-                    Alarm live = curState.findAlarm(alarmId);
-                    TicketBook curBook = Store.loadTicketBook(ctx);
-                    if (live == null || !DateRules.skipNext(live, curState, curBook, Instant.now(), ZoneId.systemDefault())) return;
-                    Store.saveTicketBook(ctx, curBook);
-                }
-                host.saveAndReconcileKeepingAnchor(anchorTag);
-            });
+            skipBtn.setOnClickListener(v -> host.saveAndReconcileKeepingAnchor(anchorTag,
+                    current -> AlarmScheduler.changeSkip(ctx, current, alarmId, false)));
             actions.addView(skipBtn);
         }
 

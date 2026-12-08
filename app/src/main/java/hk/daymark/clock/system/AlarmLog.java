@@ -30,7 +30,6 @@ import hk.daymark.clock.model.TicketBook;
  */
 public final class AlarmLog {
     public static final int MAX_LINES = 300;
-    public static final int TRIM_THRESHOLD = 360;
     private static final String FILE_NAME = "alarm_diag.log";
 
     private static final Object LOCK = new Object();
@@ -104,7 +103,7 @@ public final class AlarmLog {
                     out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
                 }
                 List<String> all = readLinesLocked(f);
-                if (all.size() > TRIM_THRESHOLD) {
+                if (all.size() > MAX_LINES) {
                     writeLinesLocked(f, trimLines(all, MAX_LINES));
                 }
             }
@@ -117,7 +116,7 @@ public final class AlarmLog {
         try {
             synchronized (LOCK) {
                 File f = resolveLogFile(ctx);
-                return readLinesLocked(f);
+                return trimLines(readLinesLocked(f), MAX_LINES);
             }
         } catch (Throwable ignored) {
             return new ArrayList<>();
@@ -153,9 +152,10 @@ public final class AlarmLog {
     }
 
     private static void writeLinesLocked(File f, List<String> lines) {
-        try (FileOutputStream out = new FileOutputStream(f, false)) {
-            for (String l : lines) {
-                out.write((l + "\n").getBytes(StandardCharsets.UTF_8));
+        try (java.io.BufferedWriter out = java.nio.file.Files.newBufferedWriter(f.toPath(), StandardCharsets.UTF_8)) {
+            for (String line : lines) {
+                out.write(line);
+                out.newLine();
             }
         } catch (Throwable ignored) {
         }

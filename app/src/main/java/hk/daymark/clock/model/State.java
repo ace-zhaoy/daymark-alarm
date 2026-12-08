@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Map;
 
 public class State {
+    /** Storage revision of this snapshot, used when computing root display signatures. */
+    public transient long storageVersion;
     public List<Alarm> alarms;
     public Map<String, Source> sources;
     public List<Leave> shared;

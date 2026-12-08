@@ -373,27 +373,24 @@ public class CalendarTab {
 
         private void apply() {
             if (chosenAction == null) return;
-            State state = host.state();
             String dk = date.toString();
-            boolean changed = false;
-            for (Alarm a : state.alarms) {
-                if (!a.enabled || !selectedIds.contains(a.id)) continue;
-                if (chosenAction == 0) {
-                    a.overrides.remove(dk);
-                } else if (chosenAction == 1) {
-                    a.overrides.put(dk, Boolean.TRUE);
-                } else if (chosenAction == 2) {
-                    a.overrides.put(dk, Boolean.FALSE);
+            boolean changed = host.saveAndReconcile(state -> {
+                boolean modified = false;
+                Boolean choice = chosenAction == 0 ? null : chosenAction == 1;
+                for (Alarm a : state.alarms) {
+                    if (!a.enabled || !selectedIds.contains(a.id)) continue;
+                    if (java.util.Objects.equals(a.overrides.get(dk), choice) && !dk.equals(a.undoDate)) continue;
+                    if (choice == null) a.overrides.remove(dk);
+                    else a.overrides.put(dk, choice);
+                    if (dk.equals(a.undoDate)) {
+                        a.undoDate = null;
+                        a.undoChoice = null;
+                    }
+                    modified = true;
                 }
-                if (dk.equals(a.undoDate)) {
-                    a.undoDate = null;
-                    a.undoChoice = null;
-                }
-                a.scheduleVersion++;
-                changed = true;
-            }
+                return modified;
+            });
             if (changed) {
-                host.saveAndReconcile();
                 host.showToast(host.activity().getString(R.string.apply_ok));
             }
             host.popScreen();

@@ -22,6 +22,7 @@ import java.util.Map;
 import hk.daymark.clock.AlarmReceiver;
 import hk.daymark.clock.MainActivity;
 import hk.daymark.clock.R;
+import hk.daymark.clock.RingService;
 import hk.daymark.clock.data.Store;
 import hk.daymark.clock.logic.DateRules;
 import hk.daymark.clock.model.Alarm;
@@ -161,6 +162,7 @@ public final class AlarmScheduler {
                 return;
             }
             if (stateChanged) Store.saveReconciledState(ctx, state, book, unlocked);
+            if (oldActive != book.active.size()) RingService.notifyActiveChanged(ctx);
 
             for (Map.Entry<String, Ticket> entry : oldPending.entrySet()) {
                 Ticket replacement = book.pending.get(entry.getKey());
@@ -213,7 +215,14 @@ public final class AlarmScheduler {
             Ticket t = actIt.next().getValue();
             Alarm a = state.findAlarm(t.alarm);
             boolean invalid = (a == null || !a.enabled || a.scheduleVersion != t.scheduleVersion);
-            boolean expired = (t.started > 0 && nowWall - t.started >= AUTO_STOP_MS);
+            if (!invalid) {
+                try {
+                    invalid = t.date == null || !DateRules.evaluateDay(a, state, LocalDate.parse(t.date)).ringsByRule;
+                } catch (java.time.DateTimeException e) {
+                    invalid = true;
+                }
+            }
+            boolean expired = t.started > 0 && t.ringingAge(nowWall, nowElapsed) >= AUTO_STOP_MS;
             if (invalid || expired) {
                 actIt.remove();
             }
@@ -386,6 +395,22 @@ public final class AlarmScheduler {
             if (alarmId.equals(t.alarm)) return true;
         }
         return false;
+    }
+
+    public static boolean changeSkip(Context ctx, State current, String alarmId, boolean undo) {
+        synchronized (Store.class) {
+            Alarm alarm = current.findAlarm(alarmId);
+            if (alarm == null) return false;
+            TicketBook book = Store.loadTicketBook(ctx);
+            Instant now = Instant.now();
+            ZoneId zone = ZoneId.systemDefault();
+            boolean changed = undo ? DateRules.undoSkip(alarm, book, now, zone)
+                    : DateRules.skipNext(alarm, current, book, now, zone);
+            if (!changed || !Store.saveTicketBook(ctx, book)) return false;
+            Ticket skipped = book.skippedNaps.get(alarmId);
+            if (!undo && skipped != null) cancelAlarm(ctx, skipped.key);
+            return true;
+        }
     }
 
     public static void finishRinging(Context ctx, String token, boolean snooze) {

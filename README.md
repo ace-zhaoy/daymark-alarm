@@ -59,3 +59,5 @@ keyPassword=你的密钥密码
 1. 运行 `direct` 与 `play` 双渠道单元测试并构建签名 APK & AAB；
 2. 自动从 [CHANGELOG.md](CHANGELOG.md) 提取对应版本更新日志并发布至 GitHub Releases；
 3. 同步上传 `daymark-<version>-direct-release.apk`、`daymark-latest.apk`、`latest.json` 及 [web/index.html](web/index.html) 至 Cloudflare R2，刷新 <https://daymark.zhaoy.uk/>。
+
+补传历史版本时，在 GitHub Actions 的发布工作流选择 `master`，将原标签填入 `archive_tag`。这个入口会先核对当前发布版本，较早标签只补传归档。

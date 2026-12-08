@@ -11,6 +11,8 @@ public final class UpdateInstaller {
     private UpdateInstaller() {
     }
 
+    static boolean isPending(File file) { return false; }
+
     public static boolean installOrRequestPermission(Activity activity, File apkFile) {
         return false;
     }

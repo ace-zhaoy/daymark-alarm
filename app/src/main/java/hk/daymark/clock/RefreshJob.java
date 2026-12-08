@@ -10,7 +10,9 @@ import android.provider.CalendarContract;
 
 import java.time.LocalDate;
 import java.time.ZoneId;
-import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.BiConsumer;
 import java.util.List;
 import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
@@ -38,7 +40,14 @@ public class RefreshJob extends JobService {
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
+    private final Map<Integer, JobParameters> runs = new HashMap<>();
+    private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+
     public static void scheduleAll(Context ctx) {
+        scheduleAll(ctx, false);
+    }
+
+    private static void scheduleAll(Context ctx, boolean rearmObserver) {
         if (!Store.isUserUnlocked(ctx)) return;
         JobScheduler js = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
         if (js == null) return;
@@ -63,7 +72,7 @@ public class RefreshJob extends JobService {
                     .setPeriodic(PERIOD_NET_MS)
                     .setPersisted(true)
                     .build();
-            js.schedule(info);
+            if (js.getPendingJob(JOB_NET_PERIODIC) == null) js.schedule(info);
         } else {
             js.cancel(JOB_NET_PERIODIC);
         }
@@ -76,13 +85,13 @@ public class RefreshJob extends JobService {
                     .setTriggerContentUpdateDelay(PHONE_OBS_DELAY_MS)
                     .setTriggerContentMaxDelay(PHONE_OBS_MAX_DELAY_MS)
                     .build();
-            js.schedule(obs);
+            if (rearmObserver || js.getPendingJob(JOB_PHONE_OBSERVER) == null) js.schedule(obs);
 
             JobInfo periodic = new JobInfo.Builder(JOB_PHONE_PERIODIC, comp)
                     .setPeriodic(PERIOD_PHONE_MS)
                     .setPersisted(true)
                     .build();
-            js.schedule(periodic);
+            if (js.getPendingJob(JOB_PHONE_PERIODIC) == null) js.schedule(periodic);
         } else {
             js.cancel(JOB_PHONE_OBSERVER);
             js.cancel(JOB_PHONE_PERIODIC);
@@ -91,22 +100,22 @@ public class RefreshJob extends JobService {
 
     @Override
     public boolean onStartJob(JobParameters params) {
-        if (!Store.isUserUnlocked(this)) {
-            return false;
+        if (!Store.isUserUnlocked(this)) return false;
+        synchronized (Store.class) {
+            runs.put(params.getJobId(), params);
         }
-        final int jobId = params.getJobId();
         executor.execute(() -> {
             try {
-                if (jobId == JOB_NET_PERIODIC) {
-                    refreshNetworkSources();
-                } else if (jobId == JOB_PHONE_OBSERVER || jobId == JOB_PHONE_PERIODIC) {
-                    refreshPhoneSources();
-                    if (jobId == JOB_PHONE_OBSERVER) {
-                        scheduleAll(getApplicationContext());
-                    }
-                }
+                refreshSources(params);
             } finally {
-                jobFinished(params, false);
+                main.post(() -> {
+                    synchronized (Store.class) {
+                        if (!runs.remove(params.getJobId(), params)) return;
+                    }
+                    // Register the next observer before finishing so Android transfers changes seen during this run.
+                    if (params.getJobId() == JOB_PHONE_OBSERVER) scheduleAll(getApplicationContext(), true);
+                    jobFinished(params, false);
+                });
             }
         });
         return true;
@@ -114,126 +123,91 @@ public class RefreshJob extends JobService {
 
     @Override
     public boolean onStopJob(JobParameters params) {
+        synchronized (Store.class) {
+            // Android delivers stop with a fresh parcel for the same job ID.
+            runs.remove(params.getJobId());
+        }
         return true;
     }
 
-    private void refreshNetworkSources() {
-        Context ctx = Prefs.wrapLocale(this);
-        State snapshot = Store.loadState(ctx);
-        List<Source> targets = new ArrayList<>();
-        for (Source s : snapshot.sources.values()) {
-            if (s.follow && (Source.KIND_OFFICIAL.equals(s.kind) || Source.KIND_URL.equals(s.kind))) {
-                targets.add(s.copy());
-            }
+    @Override
+    public void onDestroy() {
+        synchronized (Store.class) {
+            runs.clear();
         }
-        boolean anyChanged = false;
-        for (Source target : targets) {
-            long prevUpdated = target.updated;
-            if (Source.KIND_OFFICIAL.equals(target.kind)) {
-                try {
-                    Source latest = HkOfficial.fetchLatestOfficial(System.currentTimeMillis());
-                    State current = Store.loadState(ctx);
-                    Source live = current.sources.get(target.id);
-                    if (live != null && live.follow && live.updated == prevUpdated) {
-                        latest.follow = live.follow;
-                        current.sources.put(target.id, latest);
-                        Store.saveState(ctx, current);
-                        anyChanged = true;
-                    }
-                } catch (HkOfficial.FetchException fe) {
-                    recordSourceError(ctx, target.id, prevUpdated, formatFetchError(ctx, fe));
-                }
-            } else if (Source.KIND_URL.equals(target.kind)) {
-                try {
-                    String ics = HkOfficial.fetchText(target.location);
-                    LocalDate from = LocalDate.parse(target.from);
-                    LocalDate to = LocalDate.parse(target.to);
-                    TreeMap<String, List<String>> parsed = IcsParser.parse(ics, from, to, ZoneId.systemDefault());
-
-                    State current = Store.loadState(ctx);
-                    Source live = current.sources.get(target.id);
-                    if (live != null && live.follow && live.updated == prevUpdated
-                            && target.location.equals(live.location)) {
-                        ImportDiff diff = ImportDiff.compare(live, target.from, target.to, parsed);
-                        if (diff.hadOldInRange && parsed.isEmpty()) {
-                            live.error = ctx.getString(R.string.error_empty);
-                            Store.saveState(ctx, current);
-                        } else {
-                            ImportDiff.applyToSource(live, target.from, target.to, parsed, System.currentTimeMillis());
-                            Store.saveState(ctx, current);
-                            anyChanged = true;
-                        }
-                    }
-                } catch (HkOfficial.FetchException fe) {
-                    recordSourceError(ctx, target.id, prevUpdated, formatFetchError(ctx, fe));
-                } catch (IcsParser.ParseException pe) {
-                    recordSourceError(ctx, target.id, prevUpdated, ctx.getString(R.string.error_format));
-                } catch (Exception e) {
-                    recordSourceError(ctx, target.id, prevUpdated, ctx.getString(R.string.error_read));
-                }
-            }
-        }
-        if (anyChanged) {
-            AlarmScheduler.reconcile(ctx, false);
-        }
+        executor.shutdownNow();
+        super.onDestroy();
     }
 
-    private void refreshPhoneSources() {
+    private void refreshSources(JobParameters params) {
         Context ctx = Prefs.wrapLocale(this);
-        State snapshot = Store.loadState(ctx);
-        List<Source> targets = new ArrayList<>();
-        for (Source s : snapshot.sources.values()) {
-            if (s.follow && Source.KIND_PHONE.equals(s.kind)) {
-                targets.add(s.copy());
+        boolean network = params.getJobId() == JOB_NET_PERIODIC;
+        for (Source target : Store.loadState(ctx).sources.values()) {
+            if (!target.follow) continue;
+            boolean phone = Source.KIND_PHONE.equals(target.kind);
+            if (phone == network || Source.KIND_FILE.equals(target.kind)) continue;
+            synchronized (Store.class) {
+                if (runs.get(params.getJobId()) != params) return;
             }
-        }
-        boolean anyChanged = false;
-        for (Source target : targets) {
-            long prevUpdated = target.updated;
             try {
-                LocalDate from = LocalDate.parse(target.from);
-                LocalDate to = LocalDate.parse(target.to);
-                PhoneCalendarReader.ReadResult res = PhoneCalendarReader.readCalendarDays(
-                        ctx, target.location, target.identity, from, to);
-
-                State current = Store.loadState(ctx);
-                Source live = current.sources.get(target.id);
-                if (live == null || !live.follow || live.updated != prevUpdated
-                        || !target.location.equals(live.location) || !target.identity.equals(live.identity)) {
+                if (Source.KIND_OFFICIAL.equals(target.kind)) {
+                    Source latest = HkOfficial.fetchLatestOfficial(System.currentTimeMillis());
+                    if (updateSource(ctx, params, target, (state, live) -> {
+                        latest.follow = live.follow;
+                        state.sources.put(live.id, latest);
+                    })) AlarmScheduler.reconcile(ctx, false);
                     continue;
                 }
-                if (res.ok) {
-                    ImportDiff.applyToSource(live, target.from, target.to, res.days, System.currentTimeMillis());
-                    Store.saveState(ctx, current);
-                    anyChanged = true;
-                } else {
-                    String err;
-                    if ("permission".equals(res.errorKind)) {
-                        err = ctx.getString(R.string.paused) + "，" + ctx.getString(R.string.cached);
-                    } else if ("missing".equals(res.errorKind)) {
-                        err = ctx.getString(R.string.error_calendar_missing) + " " + ctx.getString(R.string.cached);
-                    } else {
-                        err = ctx.getString(R.string.error_read);
+                LocalDate from = LocalDate.parse(target.from);
+                LocalDate to = LocalDate.parse(target.to);
+                TreeMap<String, List<String>> days;
+                if (phone) {
+                    PhoneCalendarReader.ReadResult res = PhoneCalendarReader.readCalendarDays(
+                            ctx, target.location, target.identity, from, to);
+                    if (!res.ok) {
+                        String err = ctx.getString(R.string.error_read);
+                        if ("permission".equals(res.errorKind)) err = ctx.getString(R.string.paused) + "，" + ctx.getString(R.string.cached);
+                        if ("missing".equals(res.errorKind)) err = ctx.getString(R.string.error_calendar_missing) + " " + ctx.getString(R.string.cached);
+                        recordError(ctx, params, target, err);
+                        continue;
                     }
-                    live.error = err;
-                    Store.saveState(ctx, current);
+                    days = res.days;
+                } else {
+                    days = IcsParser.parse(HkOfficial.fetchText(target.location), from, to, ZoneId.systemDefault());
+                    if (days.isEmpty() && ImportDiff.compare(target, target.from, target.to, days).hadOldInRange) {
+                        recordError(ctx, params, target, ctx.getString(R.string.error_empty));
+                        continue;
+                    }
                 }
-            } catch (Exception e) {
-                recordSourceError(ctx, target.id, prevUpdated, ctx.getString(R.string.error_read));
+                if (updateSource(ctx, params, target, (state, live) ->
+                        ImportDiff.applyToSource(live, target.from, target.to, days, System.currentTimeMillis()))) {
+                    AlarmScheduler.reconcile(ctx, false);
+                }
+            } catch (HkOfficial.FetchException fe) {
+                recordError(ctx, params, target, formatFetchError(ctx, fe));
+            } catch (IcsParser.ParseException pe) {
+                recordError(ctx, params, target, ctx.getString(R.string.error_format));
+            } catch (Exception ex) {
+                recordError(ctx, params, target, ctx.getString(R.string.error_read));
             }
-        }
-        if (anyChanged) {
-            AlarmScheduler.reconcile(ctx, false);
         }
     }
 
-    private void recordSourceError(Context ctx, String sourceId, long expectedUpdated, String err) {
-        State current = Store.loadState(ctx);
-        Source live = current.sources.get(sourceId);
-        if (live != null && live.updated == expectedUpdated) {
-            live.error = err;
-            Store.saveState(ctx, current);
-        }
+    private boolean updateSource(Context ctx, JobParameters params, Source target,
+                                 BiConsumer<State, Source> update) {
+        return Store.editState(ctx, state -> {
+            Source live = state.sources.get(target.id);
+            if (runs.get(params.getJobId()) != params || live == null || !live.follow
+                    || live.updated != target.updated || !target.kind.equals(live.kind)
+                    || !target.location.equals(live.location) || !target.identity.equals(live.identity)
+                    || !target.from.equals(live.from) || !target.to.equals(live.to)) return false;
+            update.accept(state, live);
+            return true;
+        });
+    }
+
+    private void recordError(Context ctx, JobParameters params, Source target, String err) {
+        updateSource(ctx, params, target, (state, live) -> live.error = err);
     }
 
     public static String formatFetchError(Context ctx, HkOfficial.FetchException fe) {

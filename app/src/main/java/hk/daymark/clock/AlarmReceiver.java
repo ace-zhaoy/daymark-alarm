@@ -146,7 +146,7 @@ public class AlarmReceiver extends BroadcastReceiver {
                 + " due=" + AlarmLog.formatWall(t.due, zone)
                 + " delayMs=" + delayMs
                 + " nap=" + t.nap);
-        book.activate(t, a, nowWall);
+        book.activate(t, a, nowWall, nowElapsed);
         if (!Store.saveTicketBook(ctx, book)) {
             AlarmLog.d(ctx, "FIRE_RX", "key=" + key + " failed to persist activation");
             return;

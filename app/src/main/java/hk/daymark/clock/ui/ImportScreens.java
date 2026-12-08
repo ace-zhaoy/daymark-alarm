@@ -5,6 +5,7 @@ import android.app.DatePickerDialog;
 import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.TextUtils;
@@ -26,7 +27,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 import hk.daymark.clock.R;
 import hk.daymark.clock.RefreshJob;
@@ -52,6 +56,58 @@ public final class ImportScreens {
     private ImportScreens() {
     }
 
+    private static Bundle sourcePage(String name, Source source, String alarmId) {
+        Bundle saved = NavHost.Screen.page(name);
+        if (source != null) saved.putString("source", source.id);
+        saved.putString("alarm", alarmId);
+        return saved;
+    }
+
+    private static Bundle formPage(String name, Source existing, String alarmId, String title, String from, String to) {
+        Bundle saved = sourcePage(name, existing, alarmId);
+        saved.putString("title", title);
+        saved.putString("from", from);
+        saved.putString("to", to);
+        return saved;
+    }
+
+    public static NavHost.Screen restore(NavHost host, Bundle saved) {
+        String sourceId = saved.getString("source");
+        Source source = sourceId == null ? null : host.state().sources.get(sourceId);
+        if (sourceId != null && source == null) return null;
+        String alarmId = saved.getString("alarm");
+        switch (saved.getString("page", "")) {
+            case "import": return new ImportChooseScreen(host, alarmId);
+            case "source": return new SourceDetailScreen(host, sourceId);
+            case "url":
+                ImportUrlScreen url = new ImportUrlScreen(host, source, alarmId);
+                url.url = saved.getString("url", url.url);
+                url.title = saved.getString("title", url.title);
+                url.from = saved.getString("from", url.from);
+                url.to = saved.getString("to", url.to);
+                url.follow = saved.getBoolean("follow", url.follow);
+                return url;
+            case "phone":
+                ImportPhoneScreen phone = new ImportPhoneScreen(host, source, alarmId);
+                phone.title = saved.getString("title", phone.title);
+                phone.from = saved.getString("from", phone.from);
+                phone.to = saved.getString("to", phone.to);
+                phone.follow = saved.getBoolean("follow", phone.follow);
+                phone.selectedKey = saved.getString("calendar");
+                return phone;
+            case "file":
+                ImportFileScreen file = new ImportFileScreen(host, source, alarmId);
+                file.title = saved.getString("title", file.title);
+                file.from = saved.getString("from", file.from);
+                file.to = saved.getString("to", file.to);
+                file.pickedDisplayName = saved.getString("name", "");
+                String uri = saved.getString("uri");
+                if (uri != null) file.pickedUri = Uri.parse(uri);
+                return file;
+            default: return null;
+        }
+    }
+
     private static String defaultFrom() {
         return LocalDate.now().getYear() + "-01-01";
     }
@@ -73,11 +129,89 @@ public final class ImportScreens {
         return ids;
     }
 
+    private static final ExecutorService IO = Executors.newFixedThreadPool(2);
+
+    private abstract static class AsyncScreen implements NavHost.Screen {
+        final NavHost host;
+        boolean loading;
+
+        AsyncScreen(NavHost host) { this.host = host; }
+
+        <T> void read(Callable<T> task, Consumer<T> success, Consumer<String> failure) {
+            if (loading) return;
+            loading = true;
+            host.refreshUi();
+            IO.execute(() -> {
+                try {
+                    T value = task.call();
+                    finish(() -> success.accept(value));
+                } catch (Exception e) {
+                    Context ctx = host.activity();
+                    String message = e instanceof HkOfficial.FetchException
+                            ? RefreshJob.formatFetchError(ctx, (HkOfficial.FetchException) e)
+                            : ctx.getString(e instanceof IcsParser.ParseException ? R.string.error_format : R.string.error_read);
+                    finish(() -> failure.accept(message));
+                }
+            });
+        }
+
+        private void finish(Runnable result) {
+            host.activity().runOnUiThread(() -> {
+                loading = false;
+                if (host.isCurrentScreen(this)) result.run();
+            });
+        }
+
+        void recordError(Source expected, String message) {
+            if (expected == null) { host.refreshUi(); return; }
+            host.saveAndReconcile(state -> {
+                Source live = state.sources.get(expected.id);
+                if (live == null || live.updated != expected.updated) return false;
+                live.error = message;
+                return true;
+            });
+        }
+
+        NavHost.ImportDraft preview(Source existing, String preselectedId, String kind, String title,
+                                    String location, String identity, String from, String to, boolean follow) {
+            NavHost.ImportDraft draft = new NavHost.ImportDraft();
+            draft.existingSourceId = existing == null ? null : existing.id;
+            draft.expectedPrevUpdated = existing == null ? 0L : existing.updated;
+            draft.editorAlarmId = preselectedId;
+            draft.kind = kind;
+            draft.title = listTitle(title);
+            draft.location = location;
+            draft.identity = identity;
+            draft.from = from;
+            draft.to = to;
+            draft.follow = follow;
+            draft.selectedAlarmIds = initialAlarmSelection(host.state(), existing, preselectedId);
+            return draft;
+        }
+
+        String listTitle(String title) {
+            return title.trim().isEmpty() ? host.activity().getString(R.string.new_list) : title.trim();
+        }
+
+        void openPreview(NavHost.ImportDraft draft, Map<String, List<String>> days) {
+            draft.parsedDays = days;
+            host.openImportPreview(draft);
+        }
+    }
+
+    private static String calendarReadError(Context ctx, String kind) {
+        if ("permission".equals(kind)) return ctx.getString(R.string.error_permission);
+        if ("missing".equals(kind)) return ctx.getString(R.string.error_calendar_missing);
+        return ctx.getString(R.string.error_read);
+    }
+
     // ---- 21: Import Choose ----
 
     public static class ImportChooseScreen implements NavHost.Screen {
         private final NavHost host;
         private final String preselectedAlarmId;
+
+        @Override public Bundle saveNavigation() { return sourcePage("import", null, preselectedAlarmId); }
 
         public ImportChooseScreen(NavHost host, String preselectedAlarmId) {
             this.host = host;
@@ -119,8 +253,7 @@ public final class ImportScreens {
 
     // ---- 22 & 40: Import From URL ----
 
-    public static class ImportUrlScreen implements NavHost.Screen {
-        private final NavHost host;
+    public static class ImportUrlScreen extends AsyncScreen {
         private final Source existing;
         private final String preselectedAlarmId;
         private String url;
@@ -128,11 +261,17 @@ public final class ImportScreens {
         private String from;
         private String to;
         private boolean follow;
-        private boolean loading = false;
         private String errorMsg = "";
 
+        @Override public Bundle saveNavigation() {
+            Bundle saved = formPage("url", existing, preselectedAlarmId, title, from, to);
+            saved.putString("url", url);
+            saved.putBoolean("follow", follow);
+            return saved;
+        }
+
         public ImportUrlScreen(NavHost host, Source existing, String preselectedAlarmId) {
-            this.host = host;
+            super(host);
             this.existing = existing;
             this.preselectedAlarmId = preselectedAlarmId;
             if (existing != null) {
@@ -247,77 +386,32 @@ public final class ImportScreens {
                 return;
             }
 
-            loading = true;
             errorMsg = "";
-            host.refreshUi();
-
-            Executors.newSingleThreadExecutor().execute(() -> {
-                try {
-                    String body = HkOfficial.fetchText(trimmedUrl);
-                    LocalDate fDate = LocalDate.parse(from);
-                    LocalDate tDate = LocalDate.parse(to);
-                    TreeMap<String, List<String>> parsed = IcsParser.parse(body, fDate, tDate, ZoneId.systemDefault());
-
-                    host.activity().runOnUiThread(() -> {
-                        loading = false;
-                        if (existing != null) {
-                            ImportDiff diff = ImportDiff.compare(existing, from, to, parsed);
-                            if (diff.hadOldInRange && parsed.isEmpty()) {
-                                errorMsg = ctx.getString(R.string.error_empty);
-                                host.refreshUi();
-                                return;
-                            }
-                        }
-                        NavHost.ImportDraft d = new NavHost.ImportDraft();
-                        d.existingSourceId = existing != null ? existing.id : null;
-                        d.expectedPrevUpdated = existing != null ? existing.updated : 0L;
-                        d.kind = Source.KIND_URL;
-                        d.title = (title != null && !title.trim().isEmpty()) ? title.trim() : ctx.getString(R.string.new_list);
-                        d.location = trimmedUrl;
-                        d.identity = "";
-                        d.from = from;
-                        d.to = to;
-                        d.follow = follow;
-                        d.parsedDays = parsed;
-                        d.selectedAlarmIds = initialAlarmSelection(host.state(), existing, preselectedAlarmId);
-                        d.popCountOnApply = 2;
-                        host.openImportPreview(d);
-                    });
-                } catch (HkOfficial.FetchException fe) {
-                    String err = RefreshJob.formatFetchError(ctx, fe);
-                    host.activity().runOnUiThread(() -> {
-                        loading = false;
-                        errorMsg = err;
-                        if (existing != null) {
-                            Source live = host.state().sources.get(existing.id);
-                            if (live != null) {
-                                live.error = err;
-                                host.saveAndReconcile();
-                            }
-                        }
-                        host.refreshUi();
-                    });
-                } catch (IcsParser.ParseException pe) {
-                    host.activity().runOnUiThread(() -> {
-                        loading = false;
-                        errorMsg = ctx.getString(R.string.error_format);
-                        host.refreshUi();
-                    });
-                } catch (Exception e) {
-                    host.activity().runOnUiThread(() -> {
-                        loading = false;
-                        errorMsg = ctx.getString(R.string.error_read);
-                        host.refreshUi();
-                    });
+            NavHost.ImportDraft d = preview(existing, preselectedAlarmId, Source.KIND_URL, title, trimmedUrl, "", from, to, follow);
+            read(() -> IcsParser.parse(HkOfficial.fetchText(d.location), LocalDate.parse(d.from),
+                    LocalDate.parse(d.to), ZoneId.systemDefault()), days -> {
+                if (!d.location.equals(url.trim()) || !d.from.equals(from) || !d.to.equals(to)) {
+                    host.refreshUi();
+                    return;
                 }
+                if (existing != null && days.isEmpty() && ImportDiff.compare(existing, d.from, d.to, days).hadOldInRange) {
+                    errorMsg = ctx.getString(R.string.error_empty);
+                    host.refreshUi();
+                    return;
+                }
+                d.title = listTitle(title);
+                d.follow = follow;
+                openPreview(d, days);
+            }, error -> {
+                errorMsg = error;
+                recordError(existing, error);
             });
         }
     }
 
     // ---- 23: Import From File ----
 
-    public static class ImportFileScreen implements NavHost.Screen {
-        private final NavHost host;
+    public static class ImportFileScreen extends AsyncScreen {
         private final Source existing;
         private final String preselectedAlarmId;
 
@@ -328,8 +422,15 @@ public final class ImportScreens {
         private String to;
         private String errorMsg = "";
 
+        @Override public Bundle saveNavigation() {
+            Bundle saved = formPage("file", existing, preselectedAlarmId, title, from, to);
+            saved.putString("name", pickedDisplayName);
+            if (pickedUri != null) saved.putString("uri", pickedUri.toString());
+            return saved;
+        }
+
         public ImportFileScreen(NavHost host, Source existing, String preselectedAlarmId) {
-            this.host = host;
+            super(host);
             this.existing = existing;
             this.preselectedAlarmId = preselectedAlarmId;
             if (existing != null) {
@@ -364,18 +465,7 @@ public final class ImportScreens {
             String rowTitle = !pickedDisplayName.isEmpty() ? pickedDisplayName : ctx.getString(R.string.file_pick);
             String rowSub = pickedUri != null ? ctx.getString(R.string.retry) : ".ics";
             Ui.addCardRow(ctx, fileCard, R.drawable.ui_calendar_range, rowTitle, rowSub, null, true,
-                    v -> host.launchOpenDocument(uri -> {
-                        if (uri != null) {
-                            pickedUri = uri;
-                            pickedDisplayName = queryFileName(ctx, uri);
-                            if (existing == null && !pickedDisplayName.isEmpty()
-                                    && title.equals(ctx.getString(R.string.new_list))) {
-                                title = pickedDisplayName;
-                            }
-                            errorMsg = "";
-                            host.refreshUi();
-                        }
-                    }));
+                    v -> { if (!loading) host.launchOpenDocument(this::acceptDocument); });
             col.addView(fileCard);
 
             col.addView(Ui.fieldLabel(ctx, ctx.getString(R.string.list_name)));
@@ -411,9 +501,25 @@ public final class ImportScreens {
 
             root.addView(sv);
 
-            TextView prevBtn = Ui.primaryButton(ctx, ctx.getString(R.string.preview_dates), true, v -> parseAndPreview());
+            TextView prevBtn = Ui.primaryButton(ctx, ctx.getString(loading ? R.string.loading : R.string.preview_dates),
+                    !loading, v -> parseAndPreview());
             root.addView(Ui.bottomActionBar(ctx, prevBtn));
             return root;
+        }
+
+        public void acceptDocument(Uri uri) {
+            if (uri == null || !host.isCurrentScreen(this)) return;
+            Context ctx = host.activity();
+            pickedUri = uri;
+            pickedDisplayName = "";
+            read(() -> queryFileName(ctx, uri), name -> {
+                if (uri.equals(pickedUri)) {
+                    pickedDisplayName = name;
+                    if (existing == null && !name.isEmpty() && title.equals(ctx.getString(R.string.new_list))) title = name;
+                }
+                errorMsg = "";
+                host.refreshUi();
+            }, error -> { errorMsg = error; host.refreshUi(); });
         }
 
         private void parseAndPreview() {
@@ -426,44 +532,23 @@ public final class ImportScreens {
                 host.showToast(ctx.getString(R.string.invalid_range));
                 return;
             }
-            try {
-                String content = readUriLimited(ctx, pickedUri);
-                TreeMap<String, List<String>> parsed = IcsParser.parse(
-                        content, LocalDate.parse(from), LocalDate.parse(to), ZoneId.systemDefault());
-
-                if (existing != null) {
-                    ImportDiff diff = ImportDiff.compare(existing, from, to, parsed);
-                    if (diff.hadOldInRange && parsed.isEmpty()) {
-                        errorMsg = ctx.getString(R.string.error_empty);
-                        host.refreshUi();
-                        return;
-                    }
+            Uri uri = pickedUri;
+            NavHost.ImportDraft d = preview(existing, preselectedAlarmId, Source.KIND_FILE, title,
+                    uri.toString(), "", from, to, false);
+            read(() -> IcsParser.parse(readUriLimited(ctx, uri), LocalDate.parse(d.from),
+                    LocalDate.parse(d.to), ZoneId.systemDefault()), days -> {
+                if (!uri.equals(pickedUri) || !d.from.equals(from) || !d.to.equals(to)) {
+                    host.refreshUi();
+                    return;
                 }
-
-                NavHost.ImportDraft d = new NavHost.ImportDraft();
-                d.existingSourceId = existing != null ? existing.id : null;
-                d.expectedPrevUpdated = existing != null ? existing.updated : 0L;
-                d.kind = Source.KIND_FILE;
-                d.title = (title != null && !title.trim().isEmpty()) ? title.trim() : ctx.getString(R.string.new_list);
-                d.location = pickedUri.toString();
-                d.identity = "";
-                d.from = from;
-                d.to = to;
-                d.follow = false;
-                d.parsedDays = parsed;
-                d.selectedAlarmIds = initialAlarmSelection(host.state(), existing, preselectedAlarmId);
-                d.popCountOnApply = 2;
-                host.openImportPreview(d);
-            } catch (HkOfficial.FetchException fe) {
-                errorMsg = RefreshJob.formatFetchError(ctx, fe);
-                host.refreshUi();
-            } catch (IcsParser.ParseException pe) {
-                errorMsg = ctx.getString(R.string.error_format);
-                host.refreshUi();
-            } catch (Exception e) {
-                errorMsg = ctx.getString(R.string.error_read);
-                host.refreshUi();
-            }
+                if (existing != null && days.isEmpty() && ImportDiff.compare(existing, d.from, d.to, days).hadOldInRange) {
+                    errorMsg = ctx.getString(R.string.error_empty);
+                    host.refreshUi();
+                    return;
+                }
+                d.title = listTitle(title);
+                openPreview(d, days);
+            }, error -> { errorMsg = error; host.refreshUi(); });
         }
 
         private static String readUriLimited(Context ctx, Uri uri) throws Exception {
@@ -499,11 +584,13 @@ public final class ImportScreens {
 
     // ---- 32: Import From Phone Calendar ----
 
-    public static class ImportPhoneScreen implements NavHost.Screen {
-        private final NavHost host;
+    public static class ImportPhoneScreen extends AsyncScreen {
         private final Source existing;
         private final String preselectedAlarmId;
 
+        private List<PhoneCalendarReader.DeviceCalendar> calendars;
+        private boolean listing;
+        private String selectedKey;
         private PhoneCalendarReader.DeviceCalendar selectedCal;
         private String title;
         private String from;
@@ -511,8 +598,15 @@ public final class ImportScreens {
         private boolean follow;
         private String errorMsg = "";
 
+        @Override public Bundle saveNavigation() {
+            Bundle saved = formPage("phone", existing, preselectedAlarmId, title, from, to);
+            saved.putBoolean("follow", follow);
+            saved.putString("calendar", selectedCal == null ? selectedKey : selectedCal.id + "\n" + selectedCal.identity());
+            return saved;
+        }
+
         public ImportPhoneScreen(NavHost host, Source existing, String preselectedAlarmId) {
-            this.host = host;
+            super(host);
             this.existing = existing;
             this.preselectedAlarmId = preselectedAlarmId;
             if (existing != null) {
@@ -520,7 +614,6 @@ public final class ImportScreens {
                 this.from = !existing.from.isEmpty() ? existing.from : defaultFrom();
                 this.to = !existing.to.isEmpty() ? existing.to : defaultTo();
                 this.follow = existing.follow;
-                this.selectedCal = PhoneCalendarReader.findCalendar(host.activity(), existing.location, existing.identity);
             } else {
                 this.title = "";
                 this.from = defaultFrom();
@@ -548,6 +641,7 @@ public final class ImportScreens {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
             if (!hasPerm) {
+                calendars = null;
                 col.addView(Ui.noticePanel(ctx, true,
                         ctx.getString(R.string.required_calendar), ctx.getString(R.string.phone_perm)));
                 root.addView(sv);
@@ -557,11 +651,8 @@ public final class ImportScreens {
                 return root;
             }
 
-            List<PhoneCalendarReader.DeviceCalendar> cals = PhoneCalendarReader.listCalendars(ctx);
-            if (selectedCal == null && !cals.isEmpty() && existing == null) {
-                selectedCal = cals.get(0);
-                if (title.isEmpty()) title = selectedCal.displayName;
-            }
+            if (calendars == null && !listing) loadCalendars(ctx);
+            List<PhoneCalendarReader.DeviceCalendar> cals = calendars == null ? java.util.Collections.emptyList() : calendars;
 
             col.addView(Ui.fieldLabel(ctx, ctx.getString(R.string.phone_cal)));
             LinearLayout calCard = Ui.cardGroup(ctx);
@@ -614,9 +705,32 @@ public final class ImportScreens {
 
             root.addView(sv);
 
-            TextView prevBtn = Ui.primaryButton(ctx, ctx.getString(R.string.preview_dates), true, v -> readAndPreview());
+            TextView prevBtn = Ui.primaryButton(ctx, ctx.getString(loading || listing ? R.string.loading : R.string.preview_dates),
+                    !loading && !listing, v -> readAndPreview());
             root.addView(Ui.bottomActionBar(ctx, prevBtn));
             return root;
+        }
+
+        private void loadCalendars(Context ctx) {
+            listing = true;
+            IO.execute(() -> {
+                List<PhoneCalendarReader.DeviceCalendar> found = PhoneCalendarReader.listCalendars(ctx);
+                host.activity().runOnUiThread(() -> {
+                    listing = false;
+                    if (!host.isCurrentScreen(this)) return;
+                    calendars = found;
+                    if (selectedKey == null && existing != null) selectedKey = existing.location + "\n" + existing.identity;
+                    if (selectedKey != null) {
+                        for (PhoneCalendarReader.DeviceCalendar cal : found) {
+                            if (selectedKey.equals(cal.id + "\n" + cal.identity())) selectedCal = cal;
+                        }
+                    } else if (!found.isEmpty() && selectedCal == null) {
+                        selectedCal = found.get(0);
+                        if (title.isEmpty()) title = selectedCal.displayName;
+                    }
+                    host.refreshUi();
+                });
+            });
         }
 
         private void showCalendarPicker(List<PhoneCalendarReader.DeviceCalendar> cals) {
@@ -651,31 +765,24 @@ public final class ImportScreens {
                 host.showToast(ctx.getString(R.string.invalid_range));
                 return;
             }
-            PhoneCalendarReader.ReadResult res = PhoneCalendarReader.readCalendarDays(
-                    ctx, String.valueOf(selectedCal.id), selectedCal.identity(),
-                    LocalDate.parse(from), LocalDate.parse(to));
-            if (!res.ok) {
-                if ("permission".equals(res.errorKind)) errorMsg = ctx.getString(R.string.error_permission);
-                else if ("missing".equals(res.errorKind)) errorMsg = ctx.getString(R.string.error_calendar_missing);
-                else errorMsg = ctx.getString(R.string.error_read);
-                host.refreshUi();
-                return;
-            }
-
-            NavHost.ImportDraft d = new NavHost.ImportDraft();
-            d.existingSourceId = existing != null ? existing.id : null;
-            d.expectedPrevUpdated = existing != null ? existing.updated : 0L;
-            d.kind = Source.KIND_PHONE;
-            d.title = (title != null && !title.trim().isEmpty()) ? title.trim() : selectedCal.displayName;
-            d.location = String.valueOf(selectedCal.id);
-            d.identity = selectedCal.identity();
-            d.from = from;
-            d.to = to;
-            d.follow = follow;
-            d.parsedDays = res.days;
-            d.selectedAlarmIds = initialAlarmSelection(host.state(), existing, preselectedAlarmId);
-            d.popCountOnApply = 2;
-            host.openImportPreview(d);
+            NavHost.ImportDraft d = preview(existing, preselectedAlarmId, Source.KIND_PHONE,
+                    title.trim().isEmpty() ? selectedCal.displayName : title, String.valueOf(selectedCal.id),
+                    selectedCal.identity(), from, to, follow);
+            read(() -> PhoneCalendarReader.readCalendarDays(ctx, d.location, d.identity, LocalDate.parse(d.from),
+                    LocalDate.parse(d.to)), result -> {
+                if (!d.from.equals(from) || !d.to.equals(to) || !d.location.equals(String.valueOf(selectedCal.id))) {
+                    host.refreshUi();
+                    return;
+                }
+                if (result.ok) {
+                    d.title = listTitle(title.trim().isEmpty() ? selectedCal.displayName : title);
+                    d.follow = follow;
+                    openPreview(d, result.days);
+                } else {
+                    errorMsg = calendarReadError(ctx, result.errorKind);
+                    host.refreshUi();
+                }
+            }, error -> { errorMsg = error; host.refreshUi(); });
         }
     }
 
@@ -684,6 +791,7 @@ public final class ImportScreens {
     public static class ImportPreviewScreen implements NavHost.Screen {
         private final NavHost host;
         private final NavHost.ImportDraft draft;
+        private final Set<String> changedSelections = new LinkedHashSet<>();
 
         public ImportPreviewScreen(NavHost host, NavHost.ImportDraft draft) {
             this.host = host;
@@ -746,15 +854,26 @@ public final class ImportScreens {
 
             // "适用闹钟"
             List<Alarm> sorted = state.sortedAlarms();
+            AlarmEditorScreen editor = host.alarmEditor();
+            if (editor != null && editor.draftAlarm().id.equals(draft.editorAlarmId)) {
+                sorted.removeIf(a -> a.id.equals(draft.editorAlarmId));
+                sorted.add(editor.draftAlarm());
+                sorted.sort(java.util.Comparator.comparingInt(a -> a.hour * 60 + a.minute));
+            }
             col.addView(Ui.sectionHeader(ctx, ctx.getString(R.string.applies), null, null));
             if (sorted.isEmpty()) {
                 col.addView(Ui.noticePanel(ctx, false, null, ctx.getString(R.string.without_alarm)));
             } else {
                 LinearLayout alCard = Ui.cardGroup(ctx);
                 for (Alarm a : sorted) {
+                    if (existing != null && !changedSelections.contains(a.id) && !a.id.equals(draft.editorAlarmId)) {
+                        if (a.sources.contains(existing.id)) draft.selectedAlarmIds.add(a.id);
+                        else draft.selectedAlarmIds.remove(a.id);
+                    }
                     boolean chk = draft.selectedAlarmIds.contains(a.id);
                     Ui.addCheckRow(ctx, alCard, Ui.alarmLabel(ctx, a),
                             Ui.formatTime(ctx, a.hour, a.minute), chk, true, (btn, isChecked) -> {
+                                changedSelections.add(a.id);
                                 if (isChecked) draft.selectedAlarmIds.add(a.id);
                                 else draft.selectedAlarmIds.remove(a.id);
                             });
@@ -800,53 +919,58 @@ public final class ImportScreens {
 
         private void commitApply() {
             Context ctx = host.activity();
-            State st = host.state();
-            Source target;
-            if (draft.existingSourceId != null && st.sources.containsKey(draft.existingSourceId)) {
-                target = st.sources.get(draft.existingSourceId);
-            } else {
-                target = new Source();
-                st.sources.put(target.id, target);
-            }
-            target.kind = draft.kind;
-            target.title = draft.title;
-            target.location = draft.location;
-            target.identity = draft.identity;
-            target.follow = draft.follow;
-            ImportDiff.applyToSource(target, draft.from, draft.to, draft.parsedDays, System.currentTimeMillis());
-
-            // Apply source selection to alarms
-            for (Alarm a : st.alarms) {
-                boolean want = draft.selectedAlarmIds.contains(a.id);
-                boolean had = a.sources.contains(target.id);
-                if (want && !had) {
-                    a.sources.add(target.id);
-                    a.scheduleVersion++;
-                } else if (!want && had) {
-                    a.sources.remove(target.id);
-                    a.scheduleVersion++;
+            Source newSource = new Source();
+            String targetId = draft.existingSourceId == null ? newSource.id : draft.existingSourceId;
+            boolean saved = host.saveAndReconcile(st -> {
+                Source target = draft.existingSourceId == null ? newSource : st.sources.get(targetId);
+                if (target == null || target.updated != draft.expectedPrevUpdated) return false;
+                if (!draft.refreshOnly) {
+                    target.kind = draft.kind;
+                    target.title = draft.title;
+                    target.location = draft.location;
+                    target.identity = draft.identity;
+                    target.follow = draft.follow;
                 }
+                ImportDiff.applyToSource(target, draft.from, draft.to, draft.parsedDays, System.currentTimeMillis());
+                st.sources.put(targetId, target);
+                for (Alarm a : st.alarms) {
+                    if (draft.existingSourceId != null && !changedSelections.contains(a.id) && !a.id.equals(draft.editorAlarmId)) continue;
+                    boolean changed = draft.selectedAlarmIds.contains(a.id) ? a.sources.add(targetId) : a.sources.remove(targetId);
+                    if (changed) a.scheduleVersion++;
+                }
+                return true;
+            });
+            if (!saved) {
+                host.showToast(ctx.getString(R.string.stale));
+                host.popScreen();
+                return;
             }
-
-            host.saveAndReconcile();
+            AlarmEditorScreen editor = host.alarmEditor();
+            if (editor != null && editor.draftAlarm().id.equals(draft.editorAlarmId)) {
+                editor.applyImportedSource(targetId, draft.selectedAlarmIds.contains(draft.editorAlarmId));
+            }
             RefreshJob.scheduleAll(ctx);
             host.showToast(ctx.getString(R.string.apply_ok));
 
             // Pop preview (+ import form) and show saved source detail
             host.popScreens(draft.popCountOnApply);
-            host.openSourceDetail(target.id);
+            host.openSourceDetail(targetId);
         }
     }
 
     // ---- 25 & 39: Saved Source Detail ----
 
-    public static class SourceDetailScreen implements NavHost.Screen {
-        private final NavHost host;
+    public static class SourceDetailScreen extends AsyncScreen {
         private final String sourceId;
-        private boolean loading = false;
+
+        @Override public Bundle saveNavigation() {
+            Bundle saved = NavHost.Screen.page("source");
+            saved.putString("source", sourceId);
+            return saved;
+        }
 
         public SourceDetailScreen(NavHost host, String sourceId) {
-            this.host = host;
+            super(host);
             this.sourceId = sourceId;
         }
 
@@ -916,10 +1040,12 @@ public final class ImportScreens {
                         : (PhoneCalendarReader.hasPermission(ctx) ? ctx.getString(R.string.phone_hint) : ctx.getString(R.string.paused));
                 Ui.addSwitchRow(ctx, folCard, ctx.getString(R.string.follow), folSub,
                         src.follow, ctx.getString(R.string.follow), (b, checked) -> {
-                            Source liveSrc = host.state().sources.get(sourceId);
-                            if (liveSrc != null) {
+                            if (host.saveAndReconcile(current -> {
+                                Source liveSrc = current.sources.get(sourceId);
+                                if (liveSrc == null) return false;
                                 liveSrc.follow = checked;
-                                host.saveAndReconcile();
+                                return true;
+                            })) {
                                 RefreshJob.scheduleAll(ctx);
                             }
                         });
@@ -961,13 +1087,14 @@ public final class ImportScreens {
                     Ui.addSwitchRow(ctx, alCard, Ui.alarmLabel(ctx, a),
                             Ui.formatTime(ctx, a.hour, a.minute),
                             a.sources.contains(sourceId), Ui.alarmLabel(ctx, a), (btn, checked) -> {
-                                Alarm live = host.state().findAlarm(alarmId);
-                                if (live != null) {
+                                host.saveAndReconcile(current -> {
+                                    Alarm live = current.findAlarm(alarmId);
+                                    if (live == null) return false;
                                     if (checked) live.sources.add(sourceId);
                                     else live.sources.remove(sourceId);
                                     live.scheduleVersion++;
-                                    host.saveAndReconcile();
-                                }
+                                    return true;
+                                });
                             });
                 }
                 col.addView(alCard);
@@ -1029,83 +1156,15 @@ public final class ImportScreens {
 
         private void refreshUrlNow(Source src) {
             Context ctx = host.activity();
-            loading = true;
-            host.refreshUi();
-            final String urlStr = src.location;
-            final String f = !src.from.isEmpty() ? src.from : defaultFrom();
-            final String t = !src.to.isEmpty() ? src.to : defaultTo();
-            final long prevUpd = src.updated;
-
-            Executors.newSingleThreadExecutor().execute(() -> {
-                try {
-                    String body = HkOfficial.fetchText(urlStr);
-                    TreeMap<String, List<String>> parsed = IcsParser.parse(
-                            body, LocalDate.parse(f), LocalDate.parse(t), ZoneId.systemDefault());
-                    host.activity().runOnUiThread(() -> {
-                        loading = false;
-                        State curState = host.state();
-                        Source liveSrc = curState.sources.get(sourceId);
-                        if (liveSrc == null) {
-                            host.refreshUi();
-                            return;
-                        }
-                        ImportDiff diff = ImportDiff.compare(liveSrc, f, t, parsed);
-                        if (diff.hadOldInRange && parsed.isEmpty()) {
-                            liveSrc.error = ctx.getString(R.string.error_empty);
-                            host.saveAndReconcile();
-                            return;
-                        }
-                        NavHost.ImportDraft d = new NavHost.ImportDraft();
-                        d.existingSourceId = liveSrc.id;
-                        d.expectedPrevUpdated = prevUpd;
-                        d.kind = liveSrc.kind;
-                        d.title = liveSrc.title;
-                        d.location = liveSrc.location;
-                        d.identity = "";
-                        d.from = f;
-                        d.to = t;
-                        d.follow = liveSrc.follow;
-                        d.parsedDays = parsed;
-                        d.selectedAlarmIds = initialAlarmSelection(curState, liveSrc, null);
-                        d.popCountOnApply = 2; // pop preview + old detail, reopen refreshed detail
-                        host.openImportPreview(d);
-                    });
-                } catch (HkOfficial.FetchException fe) {
-                    String err = RefreshJob.formatFetchError(ctx, fe);
-                    host.activity().runOnUiThread(() -> {
-                        loading = false;
-                        Source liveSrc = host.state().sources.get(sourceId);
-                        if (liveSrc != null) {
-                            liveSrc.error = err;
-                            host.saveAndReconcile();
-                        } else {
-                            host.refreshUi();
-                        }
-                    });
-                } catch (IcsParser.ParseException pe) {
-                    host.activity().runOnUiThread(() -> {
-                        loading = false;
-                        Source liveSrc = host.state().sources.get(sourceId);
-                        if (liveSrc != null) {
-                            liveSrc.error = ctx.getString(R.string.error_format);
-                            host.saveAndReconcile();
-                        } else {
-                            host.refreshUi();
-                        }
-                    });
-                } catch (Exception e) {
-                    host.activity().runOnUiThread(() -> {
-                        loading = false;
-                        Source liveSrc = host.state().sources.get(sourceId);
-                        if (liveSrc != null) {
-                            liveSrc.error = ctx.getString(R.string.error_read);
-                            host.saveAndReconcile();
-                        } else {
-                            host.refreshUi();
-                        }
-                    });
-                }
-            });
+            NavHost.ImportDraft d = preview(src, null, src.kind, src.title, src.location, src.identity,
+                    src.from.isEmpty() ? defaultFrom() : src.from, src.to.isEmpty() ? defaultTo() : src.to, src.follow);
+            d.refreshOnly = true;
+            read(() -> IcsParser.parse(HkOfficial.fetchText(d.location), LocalDate.parse(d.from),
+                    LocalDate.parse(d.to), ZoneId.systemDefault()), days -> {
+                if (days.isEmpty() && ImportDiff.compare(src, d.from, d.to, days).hadOldInRange) {
+                    recordError(src, ctx.getString(R.string.error_empty));
+                } else openPreview(d, days);
+            }, error -> recordError(src, error));
         }
 
         private void refreshPhoneNow(Source src) {
@@ -1114,37 +1173,14 @@ public final class ImportScreens {
                 host.requestCalendarPermission(host::refreshUi);
                 return;
             }
-            State curState = host.state();
-            Source liveSrc = curState.sources.get(sourceId);
-            if (liveSrc == null) {
-                host.refreshUi();
-                return;
-            }
-            String f = !liveSrc.from.isEmpty() ? liveSrc.from : defaultFrom();
-            String t = !liveSrc.to.isEmpty() ? liveSrc.to : defaultTo();
-            PhoneCalendarReader.ReadResult res = PhoneCalendarReader.readCalendarDays(
-                    ctx, liveSrc.location, liveSrc.identity, LocalDate.parse(f), LocalDate.parse(t));
-            if (!res.ok) {
-                liveSrc.error = "permission".equals(res.errorKind)
-                        ? ctx.getString(R.string.paused)
-                        : ("missing".equals(res.errorKind) ? ctx.getString(R.string.error_calendar_missing) : ctx.getString(R.string.error_read));
-                host.saveAndReconcile();
-                return;
-            }
-            NavHost.ImportDraft d = new NavHost.ImportDraft();
-            d.existingSourceId = liveSrc.id;
-            d.expectedPrevUpdated = liveSrc.updated;
-            d.kind = liveSrc.kind;
-            d.title = liveSrc.title;
-            d.location = liveSrc.location;
-            d.identity = liveSrc.identity;
-            d.from = f;
-            d.to = t;
-            d.follow = liveSrc.follow;
-            d.parsedDays = res.days;
-            d.selectedAlarmIds = initialAlarmSelection(curState, liveSrc, null);
-            d.popCountOnApply = 2;
-            host.openImportPreview(d);
+            NavHost.ImportDraft d = preview(src, null, src.kind, src.title, src.location, src.identity,
+                    src.from.isEmpty() ? defaultFrom() : src.from, src.to.isEmpty() ? defaultTo() : src.to, src.follow);
+            d.refreshOnly = true;
+            read(() -> PhoneCalendarReader.readCalendarDays(ctx, d.location, d.identity, LocalDate.parse(d.from),
+                    LocalDate.parse(d.to)), result -> {
+                if (result.ok) openPreview(d, result.days);
+                else recordError(src, calendarReadError(ctx, result.errorKind));
+            }, error -> recordError(src, error));
         }
 
         private void confirmRemove(Source src) {
@@ -1153,14 +1189,11 @@ public final class ImportScreens {
                     .setTitle(R.string.delete_source)
                     .setMessage(src.title)
                     .setPositiveButton(R.string.confirm_delete, (d, w) -> {
-                        State st = host.state();
-                        st.sources.remove(src.id);
-                        for (Alarm a : st.alarms) {
-                            if (a.sources.remove(src.id)) {
-                                a.scheduleVersion++;
-                            }
-                        }
-                        host.saveAndReconcile();
+                        host.saveAndReconcile(st -> {
+                            if (st.sources.remove(src.id) == null) return false;
+                            for (Alarm a : st.alarms) if (a.sources.remove(src.id)) a.scheduleVersion++;
+                            return true;
+                        });
                         RefreshJob.scheduleAll(ctx);
                         host.showToast(ctx.getString(R.string.list_deleted));
                         host.popScreen();
